@@ -2,7 +2,7 @@
 
 Type a URL and see that page translated **in place**. The page is rendered to pixels, every line of text (including text inside images) is read with OCR, translated, and painted back over the original with matching colours.
 
-OCR and translation run **on your device** in the browser. No cloud translation API, no API keys.
+OCR and translation run **on your device** in the browser. No cloud OCR or translation API, no API keys. Model files download once and are cached.
 
 ## Run
 
@@ -20,8 +20,8 @@ Best in **Chrome 138+**, which has the built-in on-device Translator API. Elsewh
 |---|---|---|
 | Render the page at the width it will be shown (phone layout on phones) | Node server (`server.js`) | headless Chrome/Edge via `puppeteer-core`, WebP output; waits out bot checks, clears cookie walls |
 | Manga chapters (MangaDex) | Node server | original page images via the MangaDex API instead of a screenshot |
-| Find text lines and boxes | browser | Tesseract.js 5 (WASM): page-layout mode for web pages, sparse-text mode at 2× for manga and images |
-| Speech bubbles (manga/comics) | browser | `bubbles.js` finds enclosed white regions, splits bubbles that overlap, re-reads each bubble cropped and enlarged, erases it whole and letters the translation inside its outline |
+| Find and read text | browser | **PaddleOCR** on ONNX Runtime Web, in a Web Worker: PP-OCRv6 *small* on desktop (~31 MB), *tiny* on phones (~6 MB), plus PP-OCRv5 models for Korean, Russian/Ukrainian, Arabic, Hindi and Thai. Reads vertical Japanese/Chinese. **Tesseract.js 5** for Vietnamese (no PaddleOCR model has its tone marks) and as a fallback |
+| Speech bubbles (manga/comics) | browser | `bubbles.js` finds enclosed white regions, splits bubbles that overlap, erases each bubble whole and letters the translation inside its outline (bubbles the first pass missed get a cropped, enlarged second read) |
 | Translate each text block | browser | Chrome `Translator` API, or Opus-MT / NLLB-200 in a Web Worker (Transformers.js) |
 | Paint the translation over the original | browser | each original line is masked with its sampled background colour, and the translation is flowed through those line boxes at the largest font size that fits |
 
@@ -51,7 +51,7 @@ You can also **drop, paste or pick an image** (screenshots, manga, menus) instea
 
 ## Limits
 
-- OCR quality depends on text size: keep **2× · sharp** for small or CJK text.
-- Vertical Japanese/Chinese text (raw manga) isn't supported yet; horizontal lettering (scanlations, webtoons) is.
+- OCR quality depends on text size: keep **2× · sharp** for small text.
+- Vietnamese is read by Tesseract, which still drops some tone marks on stylised comic lettering.
 - Pages behind logins can't be captured. Screenshot them yourself and drop the image instead.
 - Auto-detect uses the page's `<html lang>` (or the chapter language on MangaDex). A site's UI language can differ from the text in its images; then pick the source language yourself.

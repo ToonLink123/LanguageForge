@@ -7,7 +7,6 @@
   <meta name="description" content="Translate any web page in place with on-device OCR and machine translation.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236366f1'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'>文A</text></svg>">
   <link rel="stylesheet" href="styles.css">
-  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
   <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -57,7 +56,7 @@
       <p class="lede">The page is rendered to pixels, text is read with OCR — including text baked into images and manga — and every block is translated and painted back in place. OCR and translation run <b>on this device</b>, only for what you're looking at, so it stays light on phones.</p>
       <ol class="steps">
         <li><span>1</span><div><b>Render</b><small>Your local Chrome/Edge captures the full page.</small></div></li>
-        <li><span>2</span><div><b>Read</b><small>Tesseract OCR (WebAssembly) finds every line of text.</small></div></li>
+        <li><span>2</span><div><b>Read</b><small>PaddleOCR (WebAssembly) finds every line of text, even vertical Japanese.</small></div></li>
         <li><span>3</span><div><b>Translate</b><small>Chrome built-in AI, or Opus-MT / NLLB-200 via Transformers.js.</small></div></li>
       </ol>
       <div class="examples">

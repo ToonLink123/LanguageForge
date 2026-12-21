@@ -1,41 +1,151 @@
-// OCR with Tesseract.js (WebAssembly, runs in a Web Worker) and the geometry that
-// turns its raw lines into translatable blocks.
+// OCR engines, and the geometry that turns their raw lines into translatable blocks.
+//  - PaddleOCR (PP-OCRv6, plus PP-OCRv5 models for Korean, Cyrillic, Arabic, Hindi
+//    and Thai) on ONNX Runtime Web: faster and far more accurate, especially on
+//    stylised lettering; used for every language it covers.
+//  - Tesseract.js: fallback for the rest (Vietnamese — no PaddleOCR model has its
+//    tone marks) and if PaddleOCR can't start.
+// Both return Tesseract's block/paragraph/line/word shape.
 import { bubbleAt, bubbleParts, partIndexAt, splitBubble } from './bubbles.js';
 
-let worker = null;
-let workerLang = '';
+const PADDLE = 'PaddlePaddle/';
+let tess = null; // { worker, lang, psm }
+let paddle = null; // { worker, pending, seq }
 let logger = null;
 
 export const setOcrLogger = (fn) => { logger = fn; };
 
-let workerPsm = '';
-
-/**
- * @param sparse  true for comics/photos: PSM 11 ("sparse text") finds scattered
- *                speech bubbles that the page-layout mode (PSM 3) skips.
- */
-export async function getOcr(lang, sparse = false) {
-  if (typeof Tesseract === 'undefined') throw new Error('Tesseract.js failed to load — check your connection or ad blocker.');
-  if (!worker || workerLang !== lang) {
-    await releaseOcr();
-    worker = await Tesseract.createWorker(lang, 1, { logger: (m) => logger?.(m) });
-    workerLang = lang;
+/** PaddleOCR models for a language, or null. `lite` picks the phone-sized ones. */
+function paddleModels(lang, lite) {
+  if (!lang.paddle) return null;
+  const detSize = lite ? 'tiny' : 'small';
+  const det = `${PADDLE}PP-OCRv6_${detSize}_det_onnx`;
+  if (lang.paddle !== 'v6') {
+    return { det, rec: `${PADDLE}${lang.paddle}_PP-OCRv5_mobile_rec_onnx`, name: `PaddleOCR PP-OCRv6 ${detSize} + ${lang.paddle} PP-OCRv5` };
   }
-  const psm = sparse ? Tesseract.PSM.SPARSE_TEXT : Tesseract.PSM.AUTO;
-  if (workerPsm !== psm) {
-    await worker.setParameters({ tessedit_pageseg_mode: psm });
-    workerPsm = psm;
-  }
-  return worker;
+  const recSize = lite && !lang.paddleNoTiny ? 'tiny' : 'small'; // tiny has no Japanese
+  return { det, rec: `${PADDLE}PP-OCRv6_${recSize}_rec_onnx`, name: `PaddleOCR PP-OCRv6 ${recSize}` };
 }
 
-/** Frees the worker's memory (tens of MB) — used on phones once a page is done. */
+function paddleCall(msg, transfer = [], onProgress) {
+  if (!paddle) return Promise.reject(new Error('OCR engine was released'));
+  const id = ++paddle.seq;
+  return new Promise((resolve, reject) => {
+    paddle.pending.set(id, { resolve, reject, onProgress });
+    paddle.worker.postMessage({ ...msg, id }, transfer);
+  });
+}
+
+async function paddleEngine(models, lang, lite, onProgress) {
+  if (!paddle) {
+    const worker = new Worker(new URL('./paddle-worker.js', import.meta.url), { type: 'module' });
+    const state = { worker, pending: new Map(), seq: 0 };
+    worker.onmessage = ({ data }) => {
+      const p = state.pending.get(data.id);
+      if (!p) return;
+      if (data.type === 'progress') return p.onProgress?.(data);
+      state.pending.delete(data.id);
+      if (data.error) p.reject(new Error(data.error));
+      else p.resolve(data.result);
+    };
+    worker.onerror = (e) => {
+      for (const p of state.pending.values()) p.reject(new Error(e.message || 'OCR worker failed to start'));
+      state.pending.clear();
+      if (paddle === state) paddle = null;
+    };
+    paddle = state;
+  }
+  const files = new Map();
+  await paddleCall({ type: 'load', det: models.det, rec: models.rec }, [], (p) => {
+    if (!p.total) return;
+    files.set(p.file, [p.loaded, p.total]);
+    let loaded = 0, total = 0;
+    for (const [l, t] of files.values()) { loaded += l; total += t; }
+    onProgress?.({ label: `Downloading OCR models (${models.name})`, progress: loaded / total });
+  });
+  const opts = { maxSide: lite ? 1280 : 1600, vertical: !!lang.cjk };
+  return {
+    name: models.name,
+    upscaleSmall: false,      // its recogniser normalises every line to 48 px anyway
+    rereadBubbles: 'missing', // its page-wide pass already reads bubbles well
+    async recognize(canvas) {
+      const bitmap = await createImageBitmap(canvas);
+      return { data: await paddleCall({ type: 'recognize', bitmap, opts }, [bitmap]) };
+    },
+  };
+}
+
+let tessScript = null;
+// Loaded only when a language actually needs it (saves a download on phones).
+function loadTesseract() {
+  if (globalThis.Tesseract) return Promise.resolve();
+  tessScript ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = resolve;
+    s.onerror = () => {
+      tessScript = null;
+      reject(new Error('Tesseract.js failed to load — check your connection or ad blocker.'));
+    };
+    document.head.append(s);
+  });
+  return tessScript;
+}
+
+async function tesseractEngine(lang, sparse) {
+  await loadTesseract();
+  if (!tess || tess.lang !== lang) {
+    await releaseTesseract();
+    tess = { worker: await Tesseract.createWorker(lang, 1, { logger: (m) => logger?.(m) }), lang, psm: '' };
+  }
+  // PSM 11 ("sparse text") finds scattered speech bubbles that page layout mode (3) skips.
+  const psm = sparse ? Tesseract.PSM.SPARSE_TEXT : Tesseract.PSM.AUTO;
+  if (tess.psm !== psm) {
+    await tess.worker.setParameters({ tessedit_pageseg_mode: psm });
+    tess.psm = psm;
+  }
+  const { worker } = tess;
+  return {
+    name: `Tesseract ${lang}`,
+    upscaleSmall: true,      // small text reads much better at 2x
+    rereadBubbles: 'always', // comic lettering reads far better cropped and enlarged
+    recognize: (canvas) => worker.recognize(canvas, {}, { blocks: true, text: false }),
+  };
+}
+
+/**
+ * The OCR engine for a language (entry of LANGS).
+ * @param {{ sparse?: boolean, lite?: boolean, onProgress?: (p: {label: string, progress: number}) => void }} opts
+ */
+export async function getOcr(lang, { sparse = false, lite = false, onProgress } = {}) {
+  const models = paddleModels(lang, lite);
+  if (models) {
+    try {
+      return await paddleEngine(models, lang, lite, onProgress);
+    } catch (e) {
+      console.warn('PaddleOCR unavailable, falling back to Tesseract', e);
+      await releasePaddle();
+    }
+  }
+  return tesseractEngine(lang.tess, sparse);
+}
+
+async function releaseTesseract() {
+  const t = tess;
+  tess = null;
+  await t?.worker.terminate().catch(() => {});
+}
+
+async function releasePaddle() {
+  const p = paddle;
+  paddle = null;
+  if (!p) return;
+  for (const q of p.pending.values()) q.reject(new Error('OCR engine was released'));
+  p.worker.terminate();
+}
+
+/** Frees the OCR engines' memory — used on phones once a page is done. */
 export async function releaseOcr() {
-  const w = worker;
-  worker = null;
-  workerLang = '';
-  workerPsm = '';
-  await w?.terminate().catch(() => {});
+  await Promise.all([releaseTesseract(), releasePaddle()]);
 }
 
 const CJK_CLASS = '[\\p{scx=Han}\\p{scx=Hira}\\p{scx=Kana}\\u3000-\\u303f\\uff00-\\uffef]';
@@ -43,6 +153,7 @@ const CJK_CHAR = new RegExp(CJK_CLASS, 'u');
 const CJK_GAP = new RegExp(`(${CJK_CLASS})\\s+(?=${CJK_CLASS})`, 'gu');
 const LETTERS = /\p{L}/gu;
 const SEPARATOR = /^[|¦[\]<>»«›‹•·・*=_~〈〉＜＞]+$/u;
+const FOREIGN_CJK = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}]/gu;
 
 /**
  * Turn Tesseract output into text blocks whose line centres lie in [coreTop, coreBottom).
@@ -74,17 +185,26 @@ export function extractGroups(data, offsetY, coreTop, coreBottom, lang, { scale 
 
   const groups = [];
   const byBubble = new Map();
+  const columns = [];
   for (const seg of segs) {
     if (seg.bubble) {
       if (!byBubble.has(seg.bubble)) byBubble.set(seg.bubble, []);
       byBubble.get(seg.bubble).push(seg);
       continue;
     }
+    if (seg.vertical) { columns.push(seg); continue; }
     let g = groups.find((o) => !o.closed && !o.bubble && continuesGroup(o, seg, lang));
     if (g) g.lines.push(seg);
     else groups.push((g = { lines: [seg] }));
     // A group can't continue past a line that landed in another group below it.
     for (const o of groups) if (o !== g && !o.closed && !o.bubble && xOverlap(o.lines.at(-1).box, seg.box) > 0) o.closed = true;
+  }
+  // Vertical CJK text reads in columns from right to left.
+  columns.sort((a, b) => b.box.x1 - a.box.x1 || a.box.y0 - b.box.y0);
+  for (const seg of columns) {
+    const g = groups.find((o) => o.vertical && !o.closed && continuesColumn(o, seg));
+    if (g) g.lines.push(seg);
+    else groups.push({ lines: [seg], vertical: true });
   }
   // On a page with bubbles, text outside them is mostly sound effects and artwork.
   const strictOutside = sparse && !!bubbles?.list.length;
@@ -99,7 +219,9 @@ export function extractGroups(data, offsetY, coreTop, coreBottom, lang, { scale 
  * and each gets its own part of the shape.
  */
 export function bubbleClusters(segs, bb, lang) {
-  segs.sort((a, b) => a.box.y0 - b.box.y0 || a.box.x0 - b.box.x0);
+  // Manga lettered vertically reads column by column, right to left.
+  const vertical = segs.filter((s) => s.vertical).length > segs.length / 2;
+  segs.sort(vertical ? (a, b) => b.box.x1 - a.box.x1 || a.box.y0 - b.box.y0 : (a, b) => a.box.y0 - b.box.y0 || a.box.x0 - b.box.x0);
   const block = (lines, bubble) => finalizeGroup({ lines, bubble }, lang, true, false);
 
   // Overlapping bubbles that merged into one white region: split by shape first.
@@ -123,6 +245,10 @@ export function bubbleClusters(segs, bb, lang) {
   for (const seg of segs) {
     const near = (l) => {
       const h = Math.max(l.h, seg.h);
+      if (vertical) {
+        const gap = Math.max(seg.box.x0 - l.box.x1, l.box.x0 - seg.box.x1);
+        return gap < h * 2.2 && Math.min(l.box.y1, seg.box.y1) - Math.max(l.box.y0, seg.box.y0) > -h;
+      }
       const gap = Math.max(seg.box.y0 - l.box.y1, l.box.y0 - seg.box.y1);
       return gap < h * 2.2 && xOverlap(l.box, seg.box) > -h;
     };
@@ -161,9 +287,19 @@ export function bubbleGroups(data, crop, bb, lang) {
  * separator glyphs (|, >, ・ …) so each piece is translated and placed on its own.
  */
 function lineSegments(line, b, sb, offsetY, lang) {
-  const words = line.words?.length
+  if (line.vertical) {
+    // A vertical CJK column: one piece; its width is the character size.
+    let text = line.text.replace(/\s+/g, lang.cjk ? '' : ' ').trim();
+    if (lang.cjk) text = text.replace(CJK_GAP, '$1');
+    return [{ text, h: b.x1 - b.x0, conf: line.confidence, vertical: true, box: { x0: b.x0, y0: b.y0 + offsetY, x1: b.x1, y1: b.y1 + offsetY } }];
+  }
+  let words = line.words?.length
     ? line.words.map((w) => trimWord(w, sb))
     : [{ text: line.text, bbox: b, confidence: line.confidence }];
+  // A multi-script recogniser reads icons as CJK characters (a gift box as 由):
+  // drop scripts the page language doesn't use.
+  if (!lang.cjk) words = words.map((w) => ({ ...w, text: w.text.replace(FOREIGN_CJK, '') })).filter((w) => w.text.trim());
+  if (!words.length) return [];
   // Word boxes are tighter than the line box, which icons and arrows can inflate.
   const heights = words.map((w) => w.bbox.y1 - w.bbox.y0).sort((p, q) => p - q);
   const wh = heights[heights.length >> 1] || b.y1 - b.y0;
@@ -227,6 +363,16 @@ function continuesGroup(g, seg, lang) {
   return ratio < maxRatio && gap > -h * 0.5 && gap < h * 0.9 && xOverlap(seg.box, last.box) > 0;
 }
 
+// Next column of vertical text: similar width, just to the left, overlapping in height.
+function continuesColumn(g, seg) {
+  const last = g.lines.at(-1);
+  const w = Math.min(seg.h, last.h);
+  const ratio = Math.max(seg.h, last.h) / w;
+  const gap = last.box.x0 - seg.box.x1;
+  const yOverlap = Math.min(seg.box.y1, last.box.y1) - Math.max(seg.box.y0, last.box.y0);
+  return ratio < 1.45 && gap > -w * 0.5 && gap < w * 1.2 && yOverlap > 0;
+}
+
 function finalizeGroup(g, lang, sparse, strictOutside) {
   let text = g.lines.reduce((acc, l) => joinLine(acc, l.text, lang), '');
   const conf = g.lines.reduce((s, l) => s + l.conf, 0) / g.lines.length;
@@ -266,8 +412,9 @@ function finalizeGroup(g, lang, sparse, strictOutside) {
   const lower = text.match(/\p{Ll}/gu)?.length ?? 0;
   const caps = cased >= (g.bubble ? 2 : 4) && cased >= letters * 0.6 && lower <= cased * 0.1; // OCR slips in the odd lowercase letter
   if (caps) text = text.toLocaleLowerCase().replace(/(^|[.!?…]\s*)(\p{L})/gu, (_, a, b) => a + b.toLocaleUpperCase());
-  const centered = !!g.bubble || isCentered(boxes, lineH) || (caps && boxes.length === 1);
-  return { text, lines: boxes, lineH, caps, align: centered ? 'center' : 'start', bubble: g.bubble ?? null, score: letters * conf };
+  const vertical = g.lines.filter((l) => l.vertical).length > g.lines.length / 2;
+  const centered = vertical || !!g.bubble || isCentered(boxes, lineH) || (caps && boxes.length === 1);
+  return { text, lines: boxes, lineH, caps, vertical, align: centered ? 'center' : 'start', bubble: g.bubble ?? null, score: letters * conf };
 }
 
 // Speech bubbles and headings: line centres line up while their edges don't.

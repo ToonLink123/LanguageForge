@@ -91,9 +91,21 @@ export function addGroup(overlay, group, colors, k, rtl) {
   let slots = masks.map((s) => ({ ...s, tw: s.w - 2 * m }));
   let maxF = Math.max(6 * k, Math.min(group.lineH * 0.82, Math.min(...masks.map((s) => s.h - 2 * m)) * 0.95));
   const rows = group.bubble ? bubbleRows(group.bubble, group.lineH * 1.25) : [];
+  let centerRows = false;
   if (rows.length) {
     slots = rows.map((r) => ({ ...r, x: r.x - m, w: r.tw + 2 * m }));
     maxF = Math.max(6 * k, group.lineH * 0.85);
+    centerRows = true;
+  } else if (group.vertical) {
+    // Vertical CJK columns: letter the translation horizontally across the block.
+    const x0 = Math.min(...masks.map((s) => s.x)), y0 = Math.min(...masks.map((s) => s.y));
+    const x1 = Math.max(...masks.map((s) => s.x + s.w)), y1 = Math.max(...masks.map((s) => s.y + s.h));
+    const pitch = group.lineH * 1.25;
+    slots = [];
+    for (let y = y0; y + pitch <= y1 + 0.01; y += pitch) slots.push({ x: x0, y, w: x1 - x0, h: pitch, tw: x1 - x0 - 2 * m });
+    if (!slots.length) slots = [{ x: x0, y: y0, w: x1 - x0, h: y1 - y0, tw: x1 - x0 - 2 * m }];
+    maxF = Math.max(6 * k, group.lineH * 0.8);
+    centerRows = true;
   } else if (group.align === 'center' && slots.length > 1) {
     const x0 = Math.min(...slots.map((s) => s.x));
     const w = Math.max(...slots.map((s) => s.x + s.w)) - x0;
@@ -104,6 +116,7 @@ export function addGroup(overlay, group, colors, k, rtl) {
     el, slots, m, rtl,
     text: group.text, caps: group.caps, align: group.align, bg: colors.bg,
     bubble: rows.length ? group.bubble : null,
+    centerRows,
     // One size for the whole block, never taller than its smallest line.
     maxF,
     minF: 4 * k,
@@ -189,6 +202,9 @@ export function paintGroup(item, text, lang) {
     mask.className = 'bmask';
     mask.title = item.text;
     item.el.append(mask);
+    laid = flowCentered(text, slots, item.maxF, item.minF, lang);
+    slots = laid.slots;
+  } else if (item.centerRows) {
     laid = flowCentered(text, slots, item.maxF, item.minF, lang);
     slots = laid.slots;
   } else {

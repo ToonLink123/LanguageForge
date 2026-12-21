@@ -337,14 +337,14 @@ async function readTile(s, t) {
   showScan(pg, t.y, t.h);
   // Low-resolution images (manga pages, photos) have text too small for Tesseract:
   // read them at 2x.
-  const up = s.sparse && pg.k < 1.5 ? 2 : 1;
+  const up = s.sparse && pg.k < 1.5 && s.ocr.upscaleSmall ? 2 : 1;
   if (up > 1) {
     canvas.width = pg.w * up;
     canvas.height = (bottom - top) * up;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, canvas.width, canvas.height);
   }
-  const { data } = await s.ocr.recognize(canvas, {}, { blocks: true, text: false });
+  const { data } = await s.ocr.recognize(canvas);
   if (s.stale()) return [];
   // A line belongs to the tile whose core [y, y + h) holds its centre; the padding
   // only makes sure lines crossing a tile edge are read whole.
@@ -367,8 +367,9 @@ async function rereadBubbles(s, t, groups) {
     // What the page-wide pass found here (lines it failed to place in the bubble included).
     const old = groups.filter((g) => g.bubble?.root === bb
       || (!g.bubble && g.lines.every((l) => bubbleContains(bb, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2))));
+    if (s.ocr.rereadBubbles === 'missing' && old.length) continue;
     const crop = bubbleCrop(pg.img, bb, old.length ? Math.max(...old.map((g) => g.lineH)) : 0);
-    const { data } = await s.ocr.recognize(crop.canvas, {}, { blocks: true, text: false });
+    const { data } = await s.ocr.recognize(crop.canvas);
     const fresh = bubbleGroups(data, crop, bb, LANGS[s.src]);
     if (score(fresh) > score(old)) groups = groups.filter((g) => !old.includes(g)).concat(fresh);
   }
@@ -482,9 +483,9 @@ async function run(input) {
       if (s.stale()) return;
     }
 
-    setStatus(`Loading OCR (${LANGS[src].tess})…`, null);
+    setStatus('Loading OCR…', null);
     s.sparse = manifest.kind !== 'screenshot';
-    s.ocr = await getOcr(LANGS[src].tess, s.sparse);
+    s.ocr = await getOcr(LANGS[src], { sparse: s.sparse, lite: LOW_END, onProgress: onModelProgress });
     s.detect = await getDetector();
     if (s.stale()) return;
 
@@ -494,7 +495,7 @@ async function run(input) {
     const declared = manifest.kind === 'screenshot' ? fromLangTag(manifest.lang) : null;
     if (manifest.truncated) s.notes += ' · page cut at max height';
     if (declared && declared !== src) s.notes += ` · the page declares lang="${manifest.lang}"`;
-    engineEl.textContent = `${LANGS[src].name} → ${LANGS[tgt].name} · OCR: Tesseract ${LANGS[src].tess} · ${s.translator.name}`;
+    engineEl.textContent = `${LANGS[src].name} → ${LANGS[tgt].name} · OCR: ${s.ocr.name} · ${s.translator.name}`;
 
     s.ready = true;
     for (const pg of view.pages) if (pg.loaded) addPage(s, pg);
