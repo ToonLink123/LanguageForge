@@ -1,0 +1,564 @@
+import { LANGS, fromLangTag } from './languages.js';
+import { getDetector, getTranslator } from './translator.js';
+import { bubbleGroups, extractGroups, getOcr, releaseOcr, setOcrLogger } from './ocr.js';
+import { addGroup, isBlank, paintGroup, sampleColors } from './paint.js';
+import { bubbleContains, bubbleCrop, bubbleSafeCuts, detectBubbles } from './bubbles.js';
+
+const $ = (id) => document.getElementById(id);
+const form = $('form'), urlIn = $('url'), srcSel = $('src'), tgtSel = $('tgt'), qualSel = $('quality');
+const goBtn = $('go'), swapBtn = $('swap'), fileIn = $('file'), showOrig = $('showOriginal'), modelSel = $('model');
+const statusEl = $('status'), progressEl = $('progress'), actionBtn = $('action'), engineEl = $('engine');
+const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('drop'), fab = $('fab');
+const pageTitle = $('pageTitle'), pageLink = $('pageLink');
+
+// Phones and low-memory devices get a lighter setup: smaller look-ahead, no
+// 900 MB model, and the OCR engine is unloaded as soon as a page is finished.
+const IS_PHONE = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
+const LOW_END = IS_PHONE || (navigator.deviceMemory ?? 8) <= 4;
+
+// ---------- preferences ----------
+const PREFS_KEY = 'lens-translate';
+const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } })();
+srcSel.append(new Option('Auto-detect', 'auto'));
+for (const [code, l] of Object.entries(LANGS)) {
+  srcSel.append(new Option(l.name, code));
+  tgtSel.append(new Option(l.name, code));
+}
+if (LOW_END) {
+  const nllb = modelSel.querySelector('option[value="nllb"]');
+  nllb.disabled = true;
+  nllb.textContent = 'NLLB-200 · desktop only';
+}
+srcSel.value = prefs.src ?? 'auto';
+tgtSel.value = prefs.tgt ?? fromLangTag(navigator.language) ?? 'en';
+qualSel.value = prefs.quality ?? '2';
+modelSel.value = LOW_END && prefs.model === 'nllb' ? 'auto' : (prefs.model ?? 'auto');
+for (const sel of [srcSel, tgtSel, qualSel, modelSel]) if (sel.selectedIndex < 0) sel.selectedIndex = sel === qualSel ? 1 : 0;
+const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ src: srcSel.value, tgt: tgtSel.value, quality: qualSel.value, model: modelSel.value }));
+qualSel.addEventListener('change', savePrefs);
+
+// Changing a language re-translates what's on screen without capturing the page again.
+const retranslate = () => { if (view) run({ manifest: view.manifest }); };
+for (const sel of [srcSel, tgtSel, modelSel]) {
+  sel.addEventListener('change', () => { savePrefs(); retranslate(); });
+}
+swapBtn.addEventListener('click', () => {
+  if (srcSel.value === 'auto') return;
+  [srcSel.value, tgtSel.value] = [tgtSel.value, srcSel.value];
+  savePrefs();
+  retranslate();
+});
+
+// ---------- status ----------
+let runId = 0;
+let busy = false;
+
+function setStatus(text, progress, isError = false) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle('error', isError);
+  if (progress === undefined) return;
+  progressEl.hidden = progress === false;
+  if (progress === null) progressEl.removeAttribute('value');
+  else if (typeof progress === 'number') progressEl.value = progress;
+}
+
+function setBusy(on) {
+  busy = on;
+  goBtn.textContent = on ? 'Stop' : 'Translate';
+  goBtn.classList.toggle('stop', on);
+}
+
+function waitForClick(label) {
+  actionBtn.textContent = label;
+  actionBtn.hidden = false;
+  return new Promise((resolve) => {
+    actionBtn.onclick = () => {
+      actionBtn.hidden = true;
+      actionBtn.onclick = null;
+      resolve();
+    };
+  });
+}
+
+// ---------- page view ----------
+// view    = what is on screen: the capture manifest and one entry per page image.
+// session = one translation pass over the view (replaced when a language changes).
+let view = null;
+let session = null;
+let stageW = 0;
+
+function layoutPage(pg) {
+  if (!stageW) return;
+  if (!pg.w) {
+    pg.frame.style.width = `${Math.min(stageW, 800)}px`;
+    return;
+  }
+  const dispW = Math.min(stageW, pg.w / pg.dpr);
+  const s = dispW / pg.w;
+  Object.assign(pg.frame.style, { width: `${dispW}px`, height: `${pg.h * s}px`, aspectRatio: '' });
+  Object.assign(pg.page.style, { width: `${pg.w}px`, height: `${pg.h}px`, transform: `scale(${s})` });
+}
+
+new ResizeObserver(([entry]) => {
+  const w = Math.floor(entry.contentRect.width);
+  if (!w || w === stageW) return;
+  stageW = w;
+  view?.pages.forEach(layoutPage);
+}).observe(stage);
+
+function createPage(p, i, manifest) {
+  const frame = document.createElement('div');
+  frame.className = 'frame';
+  const page = document.createElement('div');
+  page.className = 'page';
+  const img = new Image();
+  img.alt = manifest.pages.length > 1 ? `Page ${i + 1}` : 'Rendered page';
+  img.decoding = 'async';
+  // Only fetch pages next to the one asked for; the rest load as they scroll in.
+  if (Math.abs(i - (manifest.start ?? 0)) > 1) img.loading = 'lazy';
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  page.append(img, overlay);
+  frame.append(page);
+
+  const pg = { frame, page, img, overlay, w: p.width ?? 0, h: p.height ?? 0, dpr: p.dpr || 1, k: p.dpr || 1, loaded: false, failed: false };
+  if (!pg.w) {
+    frame.style.aspectRatio = '0.7';
+    Object.assign(page.style, { width: '100%', height: '100%' });
+  }
+  img.onload = () => {
+    pg.w = img.naturalWidth;
+    pg.h = img.naturalHeight;
+    if (!p.dpr) pg.k = Math.max(1, pg.w / 1000); // uploaded image: scale margins with its size
+    pg.loaded = true;
+    layoutPage(pg);
+    if (session?.ready && !session.stale()) addPage(session, pg);
+    session?.update();
+  };
+  img.onerror = () => {
+    pg.failed = true;
+    frame.classList.add('broken');
+    session?.update();
+  };
+  // Upstream image servers hiccup: tap a failed page to try it again.
+  frame.addEventListener('click', () => {
+    if (!pg.failed) return;
+    pg.failed = false;
+    frame.classList.remove('broken');
+    img.src = `${p.src}${p.src.includes('?') ? '&' : '?'}retry=${Date.now()}`;
+  });
+  img.src = p.src;
+  return pg;
+}
+
+function showManifest(manifest) {
+  if (view?.manifest === manifest) {
+    for (const pg of view.pages) pg.overlay.replaceChildren();
+    return;
+  }
+  if (view?.manifest.local) for (const p of view.manifest.pages) URL.revokeObjectURL(p.src);
+  view = { manifest, pages: manifest.pages.map((p, i) => createPage(p, i, manifest)) };
+  pagesEl.replaceChildren(...view.pages.map((pg) => pg.frame));
+  empty.hidden = true;
+  stage.hidden = false;
+  fab.hidden = false;
+  // Measure now (the ResizeObserver reports a frame later) so pages get real sizes
+  // before we scroll to the requested one.
+  const cs = getComputedStyle(stage);
+  stageW = Math.floor(stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
+  pageTitle.textContent = manifest.title || manifest.url || 'Image';
+  const safe = /^https?:\/\//i.test(manifest.url ?? '');
+  pageLink.textContent = safe ? manifest.url : '';
+  if (safe) pageLink.href = manifest.url; else pageLink.removeAttribute('href');
+  view.pages.forEach(layoutPage);
+  if (manifest.start) requestAnimationFrame(() => view.pages[manifest.start]?.frame.scrollIntoView({ block: 'start' }));
+}
+
+pagesEl.addEventListener('click', (e) => e.target.closest('.tgroup')?.classList.toggle('peek'));
+showOrig.addEventListener('change', () => {
+  pagesEl.classList.toggle('off', showOrig.checked);
+  fab.textContent = showOrig.checked ? 'Show translation' : 'Show original';
+  fab.classList.toggle('on', showOrig.checked);
+});
+fab.addEventListener('click', () => {
+  showOrig.checked = !showOrig.checked;
+  showOrig.dispatchEvent(new Event('change'));
+});
+
+const scan = document.createElement('div');
+scan.className = 'scan';
+function showScan(pg, y, h) {
+  scan.style.top = `${y}px`;
+  scan.style.height = `${h}px`;
+  pg.overlay.append(scan);
+}
+
+// ---------- capture ----------
+function captureParams() {
+  // Render the site at the width it will be shown at: phones get the phone layout,
+  // which is also far fewer pixels to OCR.
+  const pad = innerWidth <= 720 ? 16 : 32;
+  const width = Math.round(Math.max(360, Math.min(1280, document.documentElement.clientWidth - pad)));
+  return { width, mobile: width < 820 ? '1' : '0' };
+}
+
+async function fetchManifest(url, picked) {
+  const q = new URLSearchParams({ url, scale: qualSel.value, ...captureParams() });
+  if (picked !== 'auto') q.set('lang', picked);
+  const r = await fetch(`/api/capture?${q}`);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `${r.status} ${r.statusText}`);
+  return body;
+}
+
+// ---------- lazy, on-screen-first processing ----------
+// Pages are cut into tiles. Only tiles near the viewport are read and translated,
+// nearest first, so a long page or a 40-page chapter costs no more than what the
+// user actually looks at.
+const sentinelTile = new WeakMap();
+const memos = new Map();
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+function newSession() {
+  session?.dispose();
+  const id = ++runId;
+  const s = {
+    id, ready: false, working: false, tiles: [], queue: new Set(), blocks: 0, t0: performance.now(), notes: '',
+    stale: () => id !== runId,
+    dispose() { this.io.disconnect(); this.queue.clear(); },
+    update: () => {
+      if (s.statusQueued) return;
+      s.statusQueued = true;
+      requestAnimationFrame(() => { s.statusQueued = false; renderStatus(s); });
+    },
+  };
+  s.io = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const t = sentinelTile.get(e.target);
+      if (!t || t.started) continue;
+      if (e.isIntersecting) s.queue.add(t); else s.queue.delete(t);
+    }
+    pump(s);
+  }, { rootMargin: LOW_END ? '60% 0px' : '120% 0px' });
+  session = s;
+  return s;
+}
+
+function addPage(s, pg) {
+  if (pg.tiledFor === s.id) return;
+  pg.tiledFor = s.id;
+  let cuts;
+  if (s.sparse) {
+    // Comics: find the speech bubbles once, and never cut a tile through one.
+    pg.bubbles ??= detectBubbles(pg.img);
+    const n = Math.ceil(pg.h / Math.round(1400 * pg.k));
+    cuts = bubbleSafeCuts(pg.bubbles, pg.h, Math.ceil(pg.h / n));
+  } else {
+    const n = Math.ceil(pg.h / Math.round(1000 * pg.k));
+    const tileH = Math.ceil(pg.h / n);
+    cuts = [];
+    for (let y = 0; y < pg.h; y += tileH) cuts.push(y);
+    cuts.push(pg.h);
+  }
+  const pad = Math.round(80 * pg.k);
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const y = cuts[i];
+    const t = { pg, y, h: cuts[i + 1] - y, pad, started: false, done: false };
+    if (t.h <= 0) continue;
+    t.sentinel = document.createElement('div');
+    t.sentinel.className = 'sentinel';
+    t.sentinel.style.top = `${y}px`;
+    t.sentinel.style.height = `${t.h}px`;
+    pg.overlay.append(t.sentinel);
+    sentinelTile.set(t.sentinel, t);
+    s.tiles.push(t);
+    s.io.observe(t.sentinel);
+  }
+}
+
+function nearest(queue) {
+  const mid = innerHeight * 0.45;
+  let best = null;
+  let bestD = Infinity;
+  for (const t of queue) {
+    const r = t.sentinel.getBoundingClientRect();
+    const d = r.top > mid ? r.top - mid : r.bottom < mid ? (mid - r.bottom) * 1.5 : 0;
+    if (d < bestD) { bestD = d; best = t; }
+  }
+  return best;
+}
+
+async function pump(s) {
+  if (s.working || !s.ready || s.stale() || !s.queue.size) return;
+  s.working = true;
+  setBusy(true);
+  s.update();
+  let translating = Promise.resolve();
+  try {
+    while (s.queue.size && !s.stale()) {
+      const t = nearest(s.queue);
+      s.queue.delete(t);
+      t.started = true;
+      s.io.unobserve(t.sentinel);
+      const items = await readTile(s, t);
+      if (s.stale()) break;
+      // OCR of this tile overlapped the previous tile's translation; never run further ahead.
+      await translating;
+      translating = translateTile(s, t, items);
+    }
+    await translating;
+  } catch (e) {
+    if (!s.stale()) {
+      console.error(e);
+      s.error = true;
+      setStatus(e?.message ?? String(e), false, true);
+    }
+  } finally {
+    s.working = false;
+    scan.remove();
+    if (!s.stale()) {
+      setBusy(false);
+      s.update();
+      if (s.queue.size) pump(s);
+    }
+  }
+}
+
+async function readTile(s, t) {
+  const { pg } = t;
+  const top = Math.max(0, t.y - t.pad);
+  const bottom = Math.min(pg.h, t.y + t.h + t.pad);
+  canvas.width = pg.w;
+  canvas.height = bottom - top;
+  ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, pg.w, bottom - top);
+  const pixels = ctx.getImageData(0, 0, pg.w, bottom - top);
+  if (isBlank(pixels)) return [];
+  showScan(pg, t.y, t.h);
+  // Low-resolution images (manga pages, photos) have text too small for Tesseract:
+  // read them at 2x.
+  const up = s.sparse && pg.k < 1.5 ? 2 : 1;
+  if (up > 1) {
+    canvas.width = pg.w * up;
+    canvas.height = (bottom - top) * up;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, canvas.width, canvas.height);
+  }
+  const { data } = await s.ocr.recognize(canvas, {}, { blocks: true, text: false });
+  if (s.stale()) return [];
+  // A line belongs to the tile whose core [y, y + h) holds its centre; the padding
+  // only makes sure lines crossing a tile edge are read whole.
+  let groups = extractGroups(data, top, t.y, t.y + t.h, LANGS[s.src], { scale: up, sparse: s.sparse, bubbles: s.sparse ? pg.bubbles : null });
+  if (s.sparse) groups = await rereadBubbles(s, t, groups);
+  if (s.stale()) return [];
+  groups.sort((a, b) => a.lines[0].y0 - b.lines[0].y0 || a.lines[0].x0 - b.lines[0].x0);
+  return groups.map((g) => addGroup(pg.overlay, g, sampleColors(pixels, top, g.lines, Math.round(3 * pg.k)), pg.k, !!LANGS[s.tgt].rtl));
+}
+
+// Each speech bubble gets an OCR pass of its own: cropped, cleaned of the artwork
+// around it and enlarged, comic lettering reads far better than in the full page.
+async function rereadBubbles(s, t, groups) {
+  const { pg } = t;
+  const score = (list) => list.reduce((sum, g) => sum + g.score, 0);
+  for (const bb of pg.bubbles?.list ?? []) {
+    const cy = (bb.y0 + bb.y1) / 2;
+    if (!bb.text || cy < t.y || cy >= t.y + t.h) continue;
+    if (s.stale()) break;
+    // What the page-wide pass found here (lines it failed to place in the bubble included).
+    const old = groups.filter((g) => g.bubble?.root === bb
+      || (!g.bubble && g.lines.every((l) => bubbleContains(bb, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2))));
+    const crop = bubbleCrop(pg.img, bb, old.length ? Math.max(...old.map((g) => g.lineH)) : 0);
+    const { data } = await s.ocr.recognize(crop.canvas, {}, { blocks: true, text: false });
+    const fresh = bubbleGroups(data, crop, bb, LANGS[s.src]);
+    if (score(fresh) > score(old)) groups = groups.filter((g) => !old.includes(g)).concat(fresh);
+  }
+  return groups;
+}
+
+// Small MT models sometimes loop ("R//////…"): collapse runs and cap the length.
+function cleanOutput(out, src) {
+  let t = out.replace(/(.)\1{3,}/gu, '$1$1$1').replace(/(\b\S+\b)( \1\b){2,}/giu, '$1').trim();
+  const max = Math.max(40, src.length * 4);
+  if (t.length > max) t = `${t.slice(0, max).replace(/\s+\S*$/, '')}…`;
+  return t;
+}
+async function translateTile(s, t, items) {
+  for (const it of items) {
+    if (s.stale()) return;
+    try {
+      let out = s.memo.get(it.text);
+      if (out === undefined) {
+        const already = s.detect && it.text.length >= 20 && fromLangTag(await s.detect(it.text).catch(() => null)) === s.tgt;
+        out = already ? '' : cleanOutput(String((await s.translator.translate(it.text)) ?? ''), it.text);
+        s.memo.set(it.text, out);
+      }
+      if (s.stale()) return;
+      if (out) {
+        paintGroup(it, out, s.tgt);
+        s.blocks++;
+      } else it.el.remove();
+    } catch (e) {
+      console.warn('Translation failed for block:', it.text, e);
+      it.el.remove();
+    }
+    s.update();
+  }
+  t.done = true;
+  t.sentinel.remove();
+  s.update();
+}
+
+function renderStatus(s) {
+  if (s.stale() || !s.ready || s.error) return;
+  const total = s.tiles.length;
+  const done = s.tiles.filter((t) => t.done).length;
+  const loading = view.pages.some((pg) => !pg.loaded && !pg.failed);
+  const frac = total ? done / total : 0;
+  if (s.working) {
+    setStatus(`Translating what's on screen… ${s.blocks} blocks`, frac);
+  } else if (done < total || loading) {
+    setStatus(`${s.blocks} blocks translated · scroll and the rest translates as you read`, frac);
+  } else if (!s.finished) {
+    s.finished = true;
+    const secs = ((performance.now() - s.t0) / 1000).toFixed(1);
+    setStatus(`Done: ${s.blocks} blocks in ${secs}s${s.notes}. Tap a block to see the original.`, 1);
+    if (LOW_END) releaseOcr();
+  }
+}
+
+// ---------- run ----------
+async function run(input) {
+  const s = newSession();
+  const tgt = tgtSel.value;
+  const picked = srcSel.value;
+  const model = modelSel.value;
+  const onModelProgress = (p) => { if (!s.stale()) setStatus(`${p.label} · ${Math.round(p.progress * 100)}%`, p.progress); };
+  // Start the translator while we still hold the click's user activation
+  // (Chrome needs it to download a language pack).
+  const early = picked !== 'auto' && picked !== tgt ? getTranslator(picked, tgt, model, onModelProgress) : null;
+  early?.catch(() => {});
+
+  setBusy(true);
+  actionBtn.hidden = true;
+  engineEl.textContent = '';
+  srcSel.classList.remove('attention');
+  setOcrLogger((m) => {
+    if (s.stale() || s.ready || !m.status || m.status === 'recognizing text') return;
+    setStatus(`OCR: ${m.status}…`, typeof m.progress === 'number' ? m.progress : null);
+  });
+
+  try {
+    let manifest = input.manifest;
+    if (!manifest && input.url) {
+      setStatus(`Opening ${input.url}…`, null);
+      manifest = await fetchManifest(input.url, picked);
+    }
+    manifest ??= { kind: 'image', local: true, title: input.name ?? 'Image', url: '', lang: '', pages: [{ src: URL.createObjectURL(input.blob), dpr: 0 }] };
+    if (s.stale()) return;
+    showManifest(manifest);
+
+    const src = picked === 'auto' ? fromLangTag(manifest.lang) : picked;
+    if (!src || src === tgt) {
+      srcSel.classList.add('attention');
+      setStatus(!src
+        ? (manifest.kind === 'image' ? 'Pick the language of the text under "From".' : `Couldn't tell the page's language${manifest.lang ? ` ("${manifest.lang}")` : ''} — pick it under "From".`)
+        : `The page says it's in ${LANGS[tgt].name}. If the text (e.g. inside images) is in another language, pick it under "From".`, false);
+      setBusy(false);
+      return;
+    }
+    s.src = src;
+    s.tgt = tgt;
+
+    let pending = src === picked ? early : null;
+    while (!s.translator) {
+      try {
+        s.translator = await (pending ?? getTranslator(src, tgt, model, onModelProgress));
+      } catch (e) {
+        pending = null;
+        if (e?.name !== 'NotAllowedError') throw e;
+        setStatus('Chrome needs one tap to download the on-device language pack.', false);
+        await waitForClick(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
+      }
+      if (s.stale()) return;
+    }
+
+    setStatus(`Loading OCR (${LANGS[src].tess})…`, null);
+    s.sparse = manifest.kind !== 'screenshot';
+    s.ocr = await getOcr(LANGS[src].tess, s.sparse);
+    s.detect = await getDetector();
+    if (s.stale()) return;
+
+    const memoKey = `${src}>${tgt}:${model}`;
+    if (!memos.has(memoKey)) memos.set(memoKey, new Map());
+    s.memo = memos.get(memoKey);
+    const declared = manifest.kind === 'screenshot' ? fromLangTag(manifest.lang) : null;
+    if (manifest.truncated) s.notes += ' · page cut at max height';
+    if (declared && declared !== src) s.notes += ` · the page declares lang="${manifest.lang}"`;
+    engineEl.textContent = `${LANGS[src].name} → ${LANGS[tgt].name} · OCR: Tesseract ${LANGS[src].tess} · ${s.translator.name}`;
+
+    s.ready = true;
+    for (const pg of view.pages) if (pg.loaded) addPage(s, pg);
+    setBusy(false);
+    s.update();
+  } catch (e) {
+    if (s.stale()) return;
+    console.error(e);
+    setStatus(e?.message ?? String(e), false, true);
+    setBusy(false);
+  }
+}
+
+function cancel() {
+  session?.dispose();
+  runId++;
+  scan.remove();
+  setBusy(false);
+  setStatus('Stopped.', false);
+}
+
+// ---------- inputs ----------
+form.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (busy) return cancel();
+  const url = urlIn.value.trim();
+  if (!url) return;
+  history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
+  run({ url });
+});
+
+document.querySelectorAll('.examples button').forEach((b) => b.addEventListener('click', () => {
+  urlIn.value = b.dataset.url;
+  srcSel.value = b.dataset.src;
+  savePrefs();
+  form.requestSubmit();
+}));
+
+fileIn.addEventListener('change', () => {
+  const f = fileIn.files?.[0];
+  if (f) run({ blob: f, name: f.name });
+  fileIn.value = '';
+});
+
+document.addEventListener('paste', (e) => {
+  const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/'));
+  if (!f) return;
+  e.preventDefault();
+  run({ blob: f, name: 'Pasted image' });
+});
+
+const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+window.addEventListener('dragover', (e) => { if (hasFiles(e)) { e.preventDefault(); drop.hidden = false; } });
+drop.addEventListener('dragleave', () => { drop.hidden = true; });
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  drop.hidden = true;
+  const f = [...e.dataTransfer.files].find((x) => x.type.startsWith('image/'));
+  if (f) run({ blob: f, name: f.name });
+});
+
+const initial = new URLSearchParams(location.search).get('url');
+if (initial) {
+  urlIn.value = initial;
+  run({ url: initial });
+}

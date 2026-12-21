@@ -1,0 +1,16 @@
+{
+  "name": "lens-translate",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Enter a URL and see the page translated in place with on-device OCR and on-device machine translation.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}

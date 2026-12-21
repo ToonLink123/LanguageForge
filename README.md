@@ -1,2 +1,57 @@
-# LanguageForge
-This project is intended to be a translation layer applicable for games and media to translate in real-time
+# Lens Translate
+
+Type a URL and see that page translated **in place**. The page is rendered to pixels, every line of text (including text inside images) is read with OCR, translated, and painted back over the original with matching colours.
+
+OCR and translation run **on your device** in the browser. No cloud translation API, no API keys.
+
+## Run
+
+```bash
+npm install
+npm start          # http://localhost:5050
+```
+
+Requires Node 18+ and an installed Chrome, Edge or Chromium (found automatically; override with `CHROME_PATH`).
+Best in **Chrome 138+**, which has the built-in on-device Translator API. Elsewhere it downloads an open model once and caches it: Opus-MT (~110 MB per language pair) or NLLB-200 (~900 MB, better quality, any pair). Pick one in the model menu.
+
+## How it works
+
+| Step | Where | Tech |
+|---|---|---|
+| Render the page at the width it will be shown (phone layout on phones) | Node server (`server.js`) | headless Chrome/Edge via `puppeteer-core`, WebP output; waits out bot checks, clears cookie walls |
+| Manga chapters (MangaDex) | Node server | original page images via the MangaDex API instead of a screenshot |
+| Find text lines and boxes | browser | Tesseract.js 5 (WASM): page-layout mode for web pages, sparse-text mode at 2× for manga and images |
+| Speech bubbles (manga/comics) | browser | `bubbles.js` finds enclosed white regions, splits bubbles that overlap, re-reads each bubble cropped and enlarged, erases it whole and letters the translation inside its outline |
+| Translate each text block | browser | Chrome `Translator` API, or Opus-MT / NLLB-200 in a Web Worker (Transformers.js) |
+| Paint the translation over the original | browser | each original line is masked with its sampled background colour, and the translation is flowed through those line boxes at the largest font size that fits |
+
+Only what is on screen (plus a little look-ahead) is read and translated, nearest first. A long page or a whole manga chapter costs no more than what you actually scroll to. Changing a language re-translates without capturing the page again.
+
+You can also **drop, paste or pick an image** (screenshots, manga, menus) instead of a URL.
+
+## Phones
+
+`HOST=0.0.0.0 npm start` and open the printed `http://<your-pc>:5050` address on the phone (same Wi‑Fi). The PC renders the page; OCR and translation run on the phone.
+
+- Chrome's built-in translator is desktop-only, so phones use Opus-MT (~110 MB per language pair, downloaded once). NLLB-200 is disabled on phones.
+- For the full feature set, serve it over **HTTPS** (e.g. `cloudflared tunnel --url http://localhost:5050`). Over plain `http://` on a LAN, model files are cached in IndexedDB instead of Cache Storage and WASM runs single-threaded.
+- Sites that block every automated browser: take a screenshot on the phone and use **Image…**.
+
+## Options (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `5050` | HTTP port |
+| `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` to use it from your phone on the same network) |
+| `CHROME_PATH` | auto | Browser used for rendering |
+| `MAX_PAGE_HEIGHT` | `8000` | Pages taller than this (CSS px) are cut |
+| `MAX_CONCURRENT` | `2` | Parallel page captures |
+| `ALLOW_PRIVATE` | off | `1` allows capturing localhost/LAN addresses (blocked by default to prevent SSRF) |
+| `KEEP_OVERLAYS` | off | `1` keeps cookie banners and modals (by default they're accepted or removed before capture) |
+
+## Limits
+
+- OCR quality depends on text size: keep **2× · sharp** for small or CJK text.
+- Vertical Japanese/Chinese text (raw manga) isn't supported yet; horizontal lettering (scanlations, webtoons) is.
+- Pages behind logins can't be captured. Screenshot them yourself and drop the image instead.
+- Auto-detect uses the page's `<html lang>` (or the chapter language on MangaDex). A site's UI language can differ from the text in its images; then pick the source language yourself.

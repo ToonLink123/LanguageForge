@@ -1,9 +1,0 @@
-{
-    "name": "languageforge",
-    "version": "0.1.0",
-    "dependencies": [
-      "opencv",
-      "tesseract",
-      "cpprestsdk"
-    ]
-}
