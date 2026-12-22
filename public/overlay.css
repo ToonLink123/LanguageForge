@@ -1,0 +1,33 @@
+/* Translation overlays. Used by the app page and injected into pages shown in
+   Live mode (proxied, same-origin frames), so keep it self-contained. */
+.sentinel { position: absolute; left: 0; right: 0; pointer-events: none; }
+
+.tgroup { display: contents; }
+.mask, .tline { position: absolute; cursor: pointer; transition: opacity .15s; }
+.mask { border-radius: 2px; background: var(--bg-c); }
+.tline {
+  color: var(--fg-c); white-space: pre; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box;
+  font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans", "Hiragino Sans", "Yu Gothic UI", "Microsoft YaHei", "Malgun Gothic", sans-serif;
+}
+.tgroup.pending .mask { background: rgba(99, 102, 241, .12); outline: 2px dashed rgba(99, 102, 241, .8); animation: pulse 1.2s ease-in-out infinite; }
+.tgroup.peek > * { opacity: 0; }
+.bmask { position: absolute; cursor: pointer; transition: opacity .15s; }
+@keyframes pulse { 50% { background: rgba(99, 102, 241, .22); } }
+
+.scan {
+  position: absolute; left: 0; right: 0; pointer-events: none; overflow: hidden;
+  background: rgba(99, 102, 241, .06); transition: top .35s ease, height .35s ease;
+}
+.scan::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 18%;
+  background: linear-gradient(180deg, transparent, rgba(99, 102, 241, .35));
+  border-bottom: 4px solid rgba(129, 140, 248, .9);
+  animation: sweep 1.6s ease-in-out infinite;
+}
+@keyframes sweep { from { top: -18%; } to { top: 100%; } }
+
+/* Live mode: one layer per manga image, kept over it as the page scrolls. */
+.lens-layer { position: fixed; left: 0; top: 0; transform-origin: 0 0; z-index: 2147483000; pointer-events: none !important; }
+.lens-layer * { pointer-events: none !important; }
+.lens-page { position: relative; }
+.lens-off .lens-layer { opacity: 0; }

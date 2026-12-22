@@ -15,8 +15,8 @@ const GRID = 360;
  *            rows: ([xl, xr] | null)[], text: has lettering, root: the detected bubble a part came from }
  */
 export function detectBubbles(img) {
-  const W = img.naturalWidth;
-  const H = img.naturalHeight;
+  const W = img.naturalWidth || img.width; // <img> or <canvas>
+  const H = img.naturalHeight || img.height;
   const s = Math.min(1, GRID / W);
   const w = Math.max(1, Math.round(W * s));
   const h = Math.max(1, Math.round(H * s));
@@ -347,8 +347,8 @@ export function splitBubble(bb, boxes) {
 export function bubbleCrop(img, bb, lineH) {
   const pad = 2 / bb.s;
   const x = Math.max(0, bb.x0 - pad), y = Math.max(0, bb.y0 - pad);
-  const w = Math.min(img.naturalWidth, bb.x1 + pad) - x;
-  const h = Math.min(img.naturalHeight, bb.y1 + pad) - y;
+  const w = Math.min(img.naturalWidth || img.width, bb.x1 + pad) - x;
+  const h = Math.min(img.naturalHeight || img.height, bb.y1 + pad) - y;
   const scale = Math.min(Math.max(1.5, Math.min(4, lineH ? 38 / lineH : 3)), 1600 / w, 1600 / h);
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(w * scale);

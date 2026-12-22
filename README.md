@@ -29,6 +29,15 @@ Only what is on screen (plus a little look-ahead) is read and translated, neares
 
 You can also **drop, paste or pick an image** (screenshots, manga, menus) instead of a URL.
 
+## Live mode (self-hosted only)
+
+Press **Live** and the site opens inside the app like on the Wayback Machine: it's the real page, so you scroll, click "next", pass age checks and log in normally. Every **Scan** interval (0.25–5 s, default 1 s) the app looks for manga pages that are new or have changed (large images, and canvases in page-flip readers) and translates them in place; layers follow the images as you scroll.
+
+- It works through a rewriting proxy (`lib/proxy.js`): pages are served from `/p/<scheme>/<host>/<path>` with their links, images, scripts and styles rewritten to go through it, plus a small runtime (`public/proxy-rt.js`) for addresses built by scripts. That keeps the page on the app's origin, which is what lets the app read its images for OCR.
+- **Not available on Vercel**: Vercel's fair-use guidelines list proxies as never allowed, so the deployed site shows Interact mode instead. Run it with `npm start` (phone on the same Wi-Fi: `HOST=0.0.0.0 npm start`), or host it somewhere that permits proxies.
+- Works best on server-rendered sites (tested: Shonen Jump+, Naver Webtoon). Single-page apps that route by the address bar (MangaDex, LINE Webtoon's mobile viewer) may not load: read those with the normal mode.
+- Pages shown in Live mode run on the app's origin, so only open sites you trust there.
+
 ## Interactive mode (age checks, logins, "next page")
 
 Press **Interact**, then tap the rendered page: the tap is clicked on the real site and the result comes back translated. Tapping a text field opens a box to type into it (passwords are masked). **← Back** returns to the previous page; **Forget site** deletes what was saved for it.

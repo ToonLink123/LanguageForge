@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, findBrowser, proxyImage } from './lib/core.js';
+import { PREFIX, leakRedirect, proxyRequest } from './lib/proxy.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const PORT = Number(process.env.PORT) || 5050;
@@ -60,15 +61,30 @@ const server = http.createServer(async (req, res) => {
   let u;
   try { u = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
   try {
+    // Live mode: the rewriting proxy (any method: forms, XHR).
+    if (u.pathname.startsWith(PREFIX)) return void (await proxyRequest(req, res, u));
+    if (u.pathname === '/api/config') return void sendJson(res, 200, { proxy: true });
     const isCapturePost = req.method === 'POST' && u.pathname === '/api/capture';
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !isCapturePost) throw new HttpError(405, 'Method not allowed');
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !isCapturePost) {
+      const to = leakRedirect(req, u);
+      if (to) { res.writeHead(307, { location: to }); return void res.end(); }
+      throw new HttpError(405, 'Method not allowed');
+    }
     if (u.pathname === '/api/capture') return void sendJson(res, 200, await captureManifest(u.searchParams, await readJson(req)));
     if (u.pathname === '/api/img') {
       const { type, buf } = await proxyImage(u.searchParams);
       res.writeHead(200, { ...BASE_HEADERS, 'content-type': type, 'cache-control': 'public, max-age=86400' });
       return void res.end(buf);
     }
-    await serveStatic(u.pathname, req, res);
+    try {
+      await serveStatic(u.pathname, req, res);
+    } catch (err) {
+      // Not one of our files: maybe a proxied page's root-relative request leaking out.
+      const to = err.status === 404 && leakRedirect(req, u);
+      if (!to) throw err;
+      res.writeHead(307, { location: to });
+      res.end();
+    }
   } catch (e) {
     if (res.headersSent) return void res.destroy();
     const { status, body } = errorResponse(e);

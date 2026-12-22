@@ -12,6 +12,7 @@ const statusEl = $('status'), progressEl = $('progress'), actionBtn = $('action'
 const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('drop'), fab = $('fab');
 const pageTitle = $('pageTitle'), pageLink = $('pageLink');
 const interactBtn = $('interact'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
+const liveBtn = $('live'), scanSel = $('scanEvery'), liveFrame = $('liveFrame');
 
 // Phones and low-memory devices get a lighter setup: smaller look-ahead, no
 // 900 MB model, and the OCR engine is unloaded as soon as a page is finished.
@@ -40,7 +41,10 @@ const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ src: sr
 qualSel.addEventListener('change', savePrefs);
 
 // Changing a language re-translates what's on screen without capturing the page again.
-const retranslate = () => { if (view) run({ manifest: view.manifest }); };
+const retranslate = () => {
+  if (live) return void startLiveSession();
+  if (view) run({ manifest: view.manifest });
+};
 for (const sel of [srcSel, tgtSel, modelSel]) {
   sel.addEventListener('change', () => { savePrefs(); retranslate(); });
 }
@@ -191,6 +195,7 @@ pagesEl.addEventListener('click', (e) => {
 });
 showOrig.addEventListener('change', () => {
   pagesEl.classList.toggle('off', showOrig.checked);
+  for (const doc of liveDocs()) doc.documentElement.classList.toggle('lens-off', showOrig.checked);
   fab.textContent = showOrig.checked ? 'Show translation' : 'Show original';
   fab.classList.toggle('on', showOrig.checked);
 });
@@ -236,6 +241,7 @@ function updateInteractUi() {
 
 interactBtn.addEventListener('click', () => {
   interacting = !interacting;
+  if (interacting && live) { live = false; updateLiveUi(); stopLive(); }
   updateInteractUi();
   if (!interacting) return;
   const m = view?.manifest;
@@ -550,6 +556,11 @@ function renderStatus(s) {
   if (s.stale() || !s.ready || s.error) return;
   const total = s.tiles.length;
   const done = s.tiles.filter((t) => t.done).length;
+  if (s.live) {
+    const every = Number(scanSel.value) / 1000;
+    setStatus(`Live · ${s.blocks} blocks translated · checking for new pages every ${every}s${s.working ? ' · reading…' : ''}`, total ? done / total : 1);
+    return;
+  }
   const loading = view.pages.some((pg) => !pg.loaded && !pg.failed);
   const frac = total ? done / total : 0;
   if (s.working) {
@@ -565,6 +576,273 @@ function renderStatus(s) {
 }
 
 // ---------- run ----------
+/** Translator + OCR engine + language detector for a session; false if it went stale. */
+// ---------- Live mode (self-hosted): browse the real site, translate as it changes ----------
+// The page is shown through the rewriting proxy (lib/proxy.js) in an iframe on our
+// origin, so the visitor uses it normally while we read its images. Every few
+// hundred ms we look for manga pages (large <img>/<canvas>) that are new or have
+// changed, and hand them to the same lazy OCR → translate → paint pipeline.
+let live = false;
+let liveAvailable = false;
+let scanTimer = 0;
+let layerLoop = 0;
+
+fetch('/api/config').then((r) => r.json()).then((c) => { liveAvailable = !!c.proxy; }).catch(() => {});
+
+const proxied = (url) => {
+  const u = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : `https://${url}`);
+  return `/p/${u.protocol.slice(0, -1)}/${u.host}${u.pathname}${u.search}${u.hash}`;
+};
+const realUrl = (loc) => {
+  const m = loc.pathname.match(/^\/p\/(https?)\/([^/]+)(\/.*)?$/);
+  return m ? `${m[1]}://${m[2]}${m[3] ?? '/'}${loc.search}${loc.hash}` : null;
+};
+
+/** The live page's document plus same-origin frames inside it (some readers nest one). */
+function liveDocs() {
+  const out = [];
+  const walk = (doc, depth) => {
+    if (!doc?.body || depth > 2) return;
+    out.push(doc);
+    for (const f of doc.querySelectorAll('iframe')) {
+      try { walk(f.contentDocument, depth + 1); } catch {}
+    }
+  };
+  if (live && !liveFrame.hidden) {
+    try { walk(liveFrame.contentDocument, 0); } catch {}
+  }
+  return out;
+}
+
+function updateLiveUi() {
+  liveBtn.setAttribute('aria-pressed', String(live));
+  scanSel.hidden = !live;
+  liveFrame.hidden = !live;
+  pagesEl.hidden = live;
+  if (live) { empty.hidden = true; stage.hidden = false; }
+}
+
+liveBtn.addEventListener('click', () => {
+  if (!liveAvailable) {
+    setStatus('Live mode needs the self-hosted server (npm start): it works by proxying sites, which Vercel does not allow. Interact mode works here instead.', false);
+    return;
+  }
+  live = !live;
+  if (live && interacting) { interacting = false; updateInteractUi(); }
+  updateLiveUi();
+  if (!live) {
+    stopLive();
+    if (view) view.pages.forEach(layoutPage);
+    return;
+  }
+  const url = urlIn.value.trim() || view?.manifest.url;
+  if (url) openLive(url);
+  else setStatus('Live mode: enter a URL and press Translate.', false);
+});
+
+scanSel.addEventListener('change', () => {
+  if (session?.live) startScanning(session);
+});
+
+function openLive(url) {
+  let target;
+  try { target = proxied(url); } catch { return void setStatus('That does not look like a valid URL.', false, true); }
+  history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
+  setStatus(`Opening ${url}…`, null);
+  liveFrame.src = target;
+  liveFrame.scrollIntoView({ block: 'start' });
+}
+
+function stopLive() {
+  clearInterval(scanTimer);
+  cancelAnimationFrame(layerLoop);
+  if (session?.live) cancel();
+}
+
+liveFrame.addEventListener('load', () => { if (live) startLiveSession(); });
+
+async function startLiveSession() {
+  let doc = null;
+  let real = null;
+  try {
+    doc = liveFrame.contentDocument;
+    real = realUrl(liveFrame.contentWindow.location);
+  } catch {}
+  if (!doc?.documentElement) {
+    setStatus('Live: that link left the proxy, so this page can\'t be read. Use Back in the page, or open the address again.', false);
+    return;
+  }
+  if (real) {
+    urlIn.value = real;
+    pageTitle.textContent = doc.title || real;
+    pageLink.textContent = real;
+    pageLink.href = real;
+  }
+  const s = newSession();
+  s.live = { entries: new Map() };
+  const tgt = tgtSel.value;
+  const picked = srcSel.value;
+  const src = picked === 'auto' ? fromLangTag(doc.documentElement.lang) : picked;
+  srcSel.classList.remove('attention');
+  if (!src || src === tgt) {
+    srcSel.classList.add('attention');
+    setStatus(!src ? 'Live: pick the language of the manga under "From".' : `Live: the page says it's in ${LANGS[tgt].name}. If its images are in another language, pick it under "From".`, false);
+    return;
+  }
+  const onModelProgress = (pr) => { if (!s.stale()) setStatus(`${pr.label} · ${Math.round(pr.progress * 100)}%`, pr.progress); };
+  try {
+    if (!(await prepare(s, { src, tgt, model: modelSel.value, sparse: true, onModelProgress }))) return;
+  } catch (e) {
+    if (!s.stale()) setStatus(e?.message ?? String(e), false, true);
+    return;
+  }
+  s.ready = true;
+  startScanning(s);
+}
+
+function startScanning(s) {
+  clearInterval(scanTimer);
+  scanLive(s);
+  scanTimer = setInterval(() => scanLive(s), Number(scanSel.value));
+  cancelAnimationFrame(layerLoop);
+  const follow = () => {
+    if (s.stale() || !live) return;
+    placeLayers(s);
+    layerLoop = requestAnimationFrame(follow);
+  };
+  follow();
+}
+
+const canvasProbe = document.createElement('canvas');
+canvasProbe.width = 16;
+canvasProbe.height = 16;
+const probeCtx = canvasProbe.getContext('2d', { willReadFrequently: true });
+
+/** A cheap fingerprint of what an image/canvas shows; null if its pixels can't be read (cross-origin). */
+function fingerprint(el) {
+  try {
+    probeCtx.clearRect(0, 0, 16, 16);
+    probeCtx.drawImage(el, 0, 0, 16, 16);
+    const d = probeCtx.getImageData(0, 0, 16, 16).data;
+    let h = 0;
+    for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0;
+    return `${el.currentSrc ?? 'canvas'}#${h}`;
+  } catch {
+    return null;
+  }
+}
+
+function scanLive(s) {
+  if (s.stale() || !live) return;
+  let budget = 3; // new images registered per scan: spreads the work on long webtoon pages
+  for (const doc of liveDocs()) {
+    const vh = doc.defaultView.innerHeight;
+    if (!doc.querySelector('link[data-lens]')) {
+      const link = doc.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = `${location.origin}/overlay.css`; // absolute: the page's runtime leaves our own origin alone
+      link.dataset.lens = '';
+      doc.head?.append(link);
+      doc.documentElement.classList.toggle('lens-off', showOrig.checked);
+    }
+    for (const el of doc.querySelectorAll('img, canvas')) {
+      const isImg = el.tagName === 'IMG';
+      const w = isImg ? el.naturalWidth : el.width;
+      const h = isImg ? el.naturalHeight : el.height;
+      if ((isImg && !el.complete) || w < 300 || h < 300) continue; // icons, avatars, ads
+      const r = el.getBoundingClientRect();
+      if (r.width < 150 || r.height < 150) continue;
+      const entry = s.live.entries.get(el);
+      // Only what is on screen or about to be: a 150-image episode costs no more than a page.
+      if (!entry && (r.bottom < -vh || r.top > vh * 2.5)) continue;
+      if (!entry && budget <= 0) continue;
+      // Images are checked by address; canvases (page-flip readers) by content.
+      if (entry && isImg && entry.src === el.currentSrc) continue;
+      const key = fingerprint(el);
+      if (!key || (entry && entry.key === key)) continue;
+      if (entry) dropEntry(s, el, entry);
+      addLiveImage(s, el, w, h, key, doc);
+      budget--;
+    }
+  }
+  for (const [el, entry] of s.live.entries) if (!el.isConnected) dropEntry(s, el, entry);
+  s.update();
+}
+
+function addLiveImage(s, el, w, h, key, doc) {
+  let source = el;
+  if (el.tagName === 'CANVAS') {
+    // Snapshot: the reader redraws its canvas when the page flips.
+    source = document.createElement('canvas');
+    source.width = w;
+    source.height = h;
+    source.getContext('2d').drawImage(el, 0, 0);
+  }
+  const layer = doc.createElement('div');
+  layer.className = 'lens-layer';
+  const inner = doc.createElement('div');
+  inner.className = 'lens-page';
+  Object.assign(inner.style, { width: `${w}px`, height: `${h}px` });
+  layer.append(inner);
+  doc.body.append(layer);
+  const pg = { frame: layer, page: inner, img: source, overlay: inner, w, h, dpr: 1, k: Math.max(1, w / 1000), loaded: true, failed: false };
+  s.live.entries.set(el, { key, src: el.currentSrc, pg, layer });
+  placeLayer(el, s.live.entries.get(el));
+  addPage(s, pg);
+}
+
+function dropEntry(s, el, entry) {
+  entry.layer.remove();
+  s.live.entries.delete(el);
+  s.tiles = s.tiles.filter((t) => t.pg !== entry.pg);
+  for (const t of [...s.queue]) if (t.pg === entry.pg) s.queue.delete(t);
+}
+
+// Layers are position:fixed in the page and follow their image every frame.
+function placeLayer(el, entry) {
+  const r = el.getBoundingClientRect();
+  if (!r.width) { entry.layer.style.display = 'none'; return; }
+  entry.layer.style.display = '';
+  entry.layer.style.transform = `translate(${r.left}px, ${r.top}px) scale(${r.width / entry.pg.w})`;
+}
+
+function placeLayers(s) {
+  // Read every position first, then write: one layout pass per frame.
+  const rects = [];
+  for (const [el, entry] of s.live.entries) rects.push([entry, el.getBoundingClientRect(), el.ownerDocument.defaultView.innerHeight]);
+  for (const [entry, r, vh] of rects) {
+    const off = !r.width || r.bottom < -vh || r.top > vh * 2;
+    entry.layer.style.display = off ? 'none' : '';
+    if (!off) entry.layer.style.transform = `translate(${r.left}px, ${r.top}px) scale(${r.width / entry.pg.w})`;
+  }
+}
+
+async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProgress }) {
+  s.src = src;
+  s.tgt = tgt;
+  while (!s.translator) {
+    try {
+      s.translator = await (pending ?? getTranslator(src, tgt, model, onModelProgress));
+    } catch (e) {
+      pending = null;
+      if (e?.name !== 'NotAllowedError') throw e;
+      setStatus('Chrome needs one tap to download the on-device language pack.', false);
+      await waitForClick(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
+    }
+    if (s.stale()) return false;
+  }
+  setStatus('Loading OCR…', null);
+  s.sparse = sparse;
+  s.ocr = await getOcr(LANGS[src], { sparse, lite: LOW_END, onProgress: onModelProgress });
+  s.detect = await getDetector();
+  if (s.stale()) return false;
+  const memoKey = `${src}>${tgt}:${model}`;
+  if (!memos.has(memoKey)) memos.set(memoKey, new Map());
+  s.memo = memos.get(memoKey);
+  engineEl.textContent = `${LANGS[src].name} → ${LANGS[tgt].name} · OCR: ${s.ocr.name} · ${s.translator.name}`;
+  return true;
+}
+
 async function run(input) {
   const s = newSession();
   const tgt = tgtSel.value;
@@ -609,35 +887,10 @@ async function run(input) {
       setBusy(false);
       return;
     }
-    s.src = src;
-    s.tgt = tgt;
-
-    let pending = src === picked ? early : null;
-    while (!s.translator) {
-      try {
-        s.translator = await (pending ?? getTranslator(src, tgt, model, onModelProgress));
-      } catch (e) {
-        pending = null;
-        if (e?.name !== 'NotAllowedError') throw e;
-        setStatus('Chrome needs one tap to download the on-device language pack.', false);
-        await waitForClick(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
-      }
-      if (s.stale()) return;
-    }
-
-    setStatus('Loading OCR…', null);
-    s.sparse = manifest.kind !== 'screenshot';
-    s.ocr = await getOcr(LANGS[src], { sparse: s.sparse, lite: LOW_END, onProgress: onModelProgress });
-    s.detect = await getDetector();
-    if (s.stale()) return;
-
-    const memoKey = `${src}>${tgt}:${model}`;
-    if (!memos.has(memoKey)) memos.set(memoKey, new Map());
-    s.memo = memos.get(memoKey);
+    if (!(await prepare(s, { src, tgt, model, pending: src === picked ? early : null, sparse: manifest.kind !== 'screenshot', onModelProgress }))) return;
     const declared = manifest.kind === 'screenshot' ? fromLangTag(manifest.lang) : null;
     if (manifest.truncated) s.notes += ' · page cut at max height';
     if (declared && declared !== src) s.notes += ` · the page declares lang="${manifest.lang}"`;
-    engineEl.textContent = `${LANGS[src].name} → ${LANGS[tgt].name} · OCR: ${s.ocr.name} · ${s.translator.name}`;
 
     s.ready = true;
     for (const pg of view.pages) if (pg.loaded) addPage(s, pg);
@@ -666,6 +919,7 @@ form.addEventListener('submit', (e) => {
   const url = urlIn.value.trim();
   if (!url) return;
   history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
+  if (live) return void openLive(url);
   Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
   run({ url, raw: interacting });
 });

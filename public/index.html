@@ -6,6 +6,7 @@
   <title>Lens Translate — on-device page translation</title>
   <meta name="description" content="Translate any web page in place with on-device OCR and machine translation.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236366f1'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'>文A</text></svg>">
+  <link rel="stylesheet" href="overlay.css">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -43,6 +44,14 @@
           <option value="2">2× · sharp</option>
         </select>
         <label class="ghost-btn" title="Translate an image file">Image…<input id="file" type="file" accept="image/*" hidden></label>
+        <button id="live" class="ghost-btn" type="button" aria-pressed="false" title="Browse the real site inside the app (scroll, click, log in); new manga pages are translated as they appear">Live</button>
+        <select id="scanEvery" aria-label="How often Live mode looks for new pages" title="How often Live mode checks for new or changed manga pages" hidden>
+          <option value="250">Scan 0.25 s</option>
+          <option value="500">Scan 0.5 s</option>
+          <option value="1000" selected>Scan 1 s</option>
+          <option value="2000">Scan 2 s</option>
+          <option value="5000">Scan 5 s</option>
+        </select>
         <button id="interact" class="ghost-btn" type="button" aria-pressed="false" title="Tap the page to click links, buttons, age checks and log-in forms on the real site">Interact</button>
         <button id="back" class="ghost-btn" type="button" hidden title="Back to the previous page">← Back</button>
         <button id="forget" class="ghost-btn" type="button" hidden title="Delete the cookies and logins this device saved for the site">Forget site</button>
@@ -80,6 +89,7 @@
         <span id="engine" class="engine"></span>
       </div>
       <div id="pages" class="pages"></div>
+      <iframe id="liveFrame" class="live-frame" title="Live page" hidden></iframe>
     </section>
   </main>
 
