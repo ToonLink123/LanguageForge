@@ -43,6 +43,9 @@
           <option value="2">2× · sharp</option>
         </select>
         <label class="ghost-btn" title="Translate an image file">Image…<input id="file" type="file" accept="image/*" hidden></label>
+        <button id="interact" class="ghost-btn" type="button" aria-pressed="false" title="Tap the page to click links, buttons, age checks and log-in forms on the real site">Interact</button>
+        <button id="back" class="ghost-btn" type="button" hidden title="Back to the previous page">← Back</button>
+        <button id="forget" class="ghost-btn" type="button" hidden title="Delete the cookies and logins this device saved for the site">Forget site</button>
         <label class="switch" title="Hide translations (or click any single block)">
           <input id="showOriginal" type="checkbox"><span>Original</span>
         </label>
@@ -81,6 +84,18 @@
   </main>
 
   <button id="fab" class="fab" type="button" hidden>Show original</button>
+  <dialog id="typeDialog" class="type-dialog">
+    <form method="dialog">
+      <p class="type-label">Type into the selected field</p>
+      <input type="text" autocomplete="off" spellcheck="false" aria-label="Text to type into the page">
+      <p class="type-note">Typed into the page by the renderer. Nothing you type is stored; the site's cookies stay on this device.</p>
+      <menu>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="type">Type</button>
+        <button value="enter" class="primary">Type + Enter</button>
+      </menu>
+    </form>
+  </dialog>
   <div id="drop" class="drop" hidden><div>Drop an image to translate it</div></div>
 </body>
 </html>

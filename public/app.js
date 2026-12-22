@@ -3,6 +3,7 @@ import { getDetector, getTranslator } from './translator.js';
 import { bubbleGroups, extractGroups, getOcr, releaseOcr, setOcrLogger } from './ocr.js';
 import { addGroup, isBlank, paintGroup, sampleColors } from './paint.js';
 import { bubbleContains, bubbleCrop, bubbleSafeCuts, detectBubbles } from './bubbles.js';
+import { browse, forgetSite, loadCookies, saveCookies, siteName } from './session.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('form'), urlIn = $('url'), srcSel = $('src'), tgtSel = $('tgt'), qualSel = $('quality');
@@ -10,6 +11,7 @@ const goBtn = $('go'), swapBtn = $('swap'), fileIn = $('file'), showOrig = $('sh
 const statusEl = $('status'), progressEl = $('progress'), actionBtn = $('action'), engineEl = $('engine');
 const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('drop'), fab = $('fab');
 const pageTitle = $('pageTitle'), pageLink = $('pageLink');
+const interactBtn = $('interact'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
 
 // Phones and low-memory devices get a lighter setup: smaller look-ahead, no
 // 900 MB model, and the OCR engine is unloaded as soon as a page is finished.
@@ -183,7 +185,10 @@ function showManifest(manifest) {
   if (manifest.start) requestAnimationFrame(() => view.pages[manifest.start]?.frame.scrollIntoView({ block: 'start' }));
 }
 
-pagesEl.addEventListener('click', (e) => e.target.closest('.tgroup')?.classList.toggle('peek'));
+pagesEl.addEventListener('click', (e) => {
+  if (interacting) return void clickPage(e);
+  e.target.closest('.tgroup')?.classList.toggle('peek');
+});
 showOrig.addEventListener('change', () => {
   pagesEl.classList.toggle('off', showOrig.checked);
   fab.textContent = showOrig.checked ? 'Show translation' : 'Show original';
@@ -211,16 +216,143 @@ function captureParams() {
   return { width, mobile: width < 820 ? '1' : '0' };
 }
 
-async function fetchManifest(url, picked) {
-  const q = new URLSearchParams({ url, scale: qualSel.value, ...captureParams() });
-  if (picked !== 'auto') q.set('lang', picked);
-  const r = await fetch(`/api/capture?${q}`);
-  const body = await r.json().catch(() => ({}));
-  if (r.status === 504 && !body.error) {
-    throw new Error('The page took too long to render on the server. Try again (it is faster once the server is warm), or screenshot the page and use Image….');
+// ---------- interactive mode ----------
+// Tap the rendered page to click it on the server (age gates, "next page",
+// logins); text fields open a small input. See session.js for the state kept here.
+let interacting = false;
+let capturing = false;
+
+const captureParamsFor = () => {
+  const { width, mobile } = captureParams();
+  return { width, mobile };
+};
+
+function updateInteractUi() {
+  interactBtn.setAttribute('aria-pressed', String(interacting));
+  pagesEl.classList.toggle('interacting', interacting);
+  backBtn.hidden = !interacting || !browse.history.length;
+  forgetBtn.hidden = !interacting || !browse.url;
+}
+
+interactBtn.addEventListener('click', () => {
+  interacting = !interacting;
+  updateInteractUi();
+  if (!interacting) return;
+  const m = view?.manifest;
+  if (m?.kind === 'screenshot' || m?.kind === 'pages') {
+    // Re-render with pop-ups kept (they are removed for reading) so they can be clicked.
+    if (!browse.url) Object.assign(browse, { url: m.url, actions: [], history: [], ...(m.width ? { width: m.width, mobile: m.mobile ? '1' : '0' } : captureParamsFor()) });
+    run({ url: browse.url, raw: true, actions: browse.actions });
+  } else {
+    setStatus('Interactive mode: enter a URL, then tap the page to click links, buttons and pop-ups.', false);
   }
-  if (!r.ok) throw new Error(body.error || `${r.status} ${r.statusText}`);
-  return body;
+});
+
+backBtn.addEventListener('click', () => {
+  const prev = browse.history.pop();
+  if (!prev) return;
+  Object.assign(browse, { url: prev.url, actions: prev.actions });
+  updateInteractUi();
+  run({ url: prev.url, raw: true, actions: prev.actions });
+});
+
+forgetBtn.addEventListener('click', () => {
+  forgetSite(browse.url);
+  setStatus(`Forgot the cookies and logins saved for ${siteName(browse.url)}.`, false);
+});
+
+/** Page coordinates (CSS px of the captured layout) of a tap on the rendered page. */
+function pagePoint(e) {
+  const i = view?.pages.findIndex((pg) => pg.frame.contains(e.target)) ?? -1;
+  if (i < 0) return null;
+  const pg = view.pages[i];
+  if (!pg.w) return null;
+  const r = pg.frame.getBoundingClientRect();
+  let top = 0;
+  for (const prev of view.pages.slice(0, i)) top += prev.h / prev.dpr;
+  return {
+    x: (((e.clientX - r.left) / r.width) * pg.w) / pg.dpr,
+    y: top + (((e.clientY - r.top) / r.height) * pg.h) / pg.dpr,
+    frame: pg.frame, fx: e.clientX - r.left, fy: e.clientY - r.top,
+  };
+}
+
+function clickPage(e) {
+  if (view?.manifest.kind !== 'screenshot') {
+    setStatus('Interactive mode works on rendered web pages. Turn it on, then open the page again.', false);
+    return;
+  }
+  if (capturing) return void setStatus('Still loading the last click…', undefined);
+  const pt = pagePoint(e);
+  if (!pt) return;
+  const ripple = document.createElement('div');
+  ripple.className = 'ripple';
+  Object.assign(ripple.style, { left: `${pt.fx}px`, top: `${pt.fy}px` });
+  pt.frame.append(ripple);
+  doActions([{ type: 'click', x: Math.round(pt.x), y: Math.round(pt.y) }]);
+}
+
+function doActions(steps) {
+  run({ url: browse.url, raw: true, actions: [...browse.actions, ...steps], prev: { url: browse.url, actions: browse.actions } });
+}
+
+/** Bookkeeping after each capture: where we are now, and the site's cookies. */
+function afterCapture(input, manifest) {
+  if (manifest.kind !== 'screenshot') return;
+  saveCookies(manifest.url, manifest.cookies);
+  if (input.prev && manifest.url !== input.prev.url) {
+    // The click navigated: the new page is the starting point; Back returns here.
+    browse.history.push(input.prev);
+    Object.assign(browse, { url: manifest.url, actions: [] });
+  } else if (input.actions?.length) {
+    browse.actions = input.actions; // same page, new state (menu, form, flipped page)
+  } else {
+    Object.assign(browse, { url: manifest.url, actions: [] });
+  }
+  if (!browse.width) Object.assign(browse, { width: manifest.width, mobile: manifest.mobile ? '1' : '0' });
+  urlIn.value = browse.url;
+  updateInteractUi();
+}
+
+function openTypeDialog(focus) {
+  const input = typeDialog.querySelector('input');
+  input.type = focus.kind === 'password' ? 'password' : 'text';
+  input.value = '';
+  typeDialog.querySelector('.type-label').textContent = focus.label ? `Type into “${focus.label}”` : 'Type into the selected field';
+  typeDialog.showModal();
+  input.focus();
+}
+
+// Enter in the field means "Type + Enter" (the form's first button is Cancel).
+typeDialog.querySelector('input').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  typeDialog.close('enter');
+});
+
+typeDialog.addEventListener('close', () => {
+  const text = typeDialog.querySelector('input').value;
+  if (!['type', 'enter'].includes(typeDialog.returnValue) || !text) return;
+  doActions([{ type: 'type', text }, ...(typeDialog.returnValue === 'enter' ? [{ type: 'key', key: 'Enter' }] : [])]);
+});
+
+async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
+  // POST: the site's cookies and the steps on this page travel with the request.
+  const size = browse.width ? { width: browse.width, mobile: browse.mobile } : captureParams();
+  const body = { url, scale: qualSel.value, ...size, raw, actions, cookies: loadCookies(url) };
+  if (picked !== 'auto') body.lang = picked;
+  capturing = true;
+  try {
+    const r = await fetch('/api/capture', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await r.json().catch(() => ({}));
+    if (r.status === 504 && !res.error) {
+      throw new Error('The page took too long to render on the server. Try again (it is faster once the server is warm), or screenshot the page and use Image….');
+    }
+    if (!r.ok) throw new Error(res.error || `${r.status} ${r.statusText}`);
+    return res;
+  } finally {
+    capturing = false;
+  }
 }
 
 // ---------- lazy, on-screen-first processing ----------
@@ -456,12 +588,17 @@ async function run(input) {
   try {
     let manifest = input.manifest;
     if (!manifest && input.url) {
-      setStatus(`Opening ${input.url}…`, null);
-      manifest = await fetchManifest(input.url, picked);
+      setStatus(input.actions?.length ? 'Clicking on the page…' : `Opening ${input.url}…`, null);
+      manifest = await fetchManifest(input.url, picked, input);
+      if (!s.stale()) afterCapture(input, manifest);
     }
     manifest ??= { kind: 'image', local: true, title: input.name ?? 'Image', url: '', lang: '', pages: [{ src: URL.createObjectURL(input.blob), dpr: 0 }] };
     if (s.stale()) return;
+    // Same page after a click (menu opened, form filled): keep the reading position.
+    const keepScroll = view?.manifest.url && view.manifest.url === manifest.url ? scrollY : null;
     showManifest(manifest);
+    if (keepScroll !== null) requestAnimationFrame(() => scrollTo(0, keepScroll));
+    if (manifest.focus && interacting) openTypeDialog(manifest.focus);
 
     const src = picked === 'auto' ? fromLangTag(manifest.lang) : picked;
     if (!src || src === tgt) {
@@ -529,7 +666,8 @@ form.addEventListener('submit', (e) => {
   const url = urlIn.value.trim();
   if (!url) return;
   history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
-  run({ url });
+  Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
+  run({ url, raw: interacting });
 });
 
 document.querySelectorAll('.examples button').forEach((b) => b.addEventListener('click', () => {

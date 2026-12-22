@@ -26,6 +26,19 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+/** JSON request body (interactive sessions POST cookies + steps), or null. */
+async function readJson(req) {
+  if (req.method !== 'POST') return null;
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > 1_000_000) throw new HttpError(413, 'Request too large');
+    chunks.push(c);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null'); } catch { throw new HttpError(400, 'Bad JSON body'); }
+}
+
 async function serveStatic(pathname, req, res) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { throw new HttpError(400, 'Bad path'); }
@@ -47,8 +60,9 @@ const server = http.createServer(async (req, res) => {
   let u;
   try { u = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
   try {
-    if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
-    if (u.pathname === '/api/capture') return void sendJson(res, 200, await captureManifest(u.searchParams));
+    const isCapturePost = req.method === 'POST' && u.pathname === '/api/capture';
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !isCapturePost) throw new HttpError(405, 'Method not allowed');
+    if (u.pathname === '/api/capture') return void sendJson(res, 200, await captureManifest(u.searchParams, await readJson(req)));
     if (u.pathname === '/api/img') {
       const { type, buf } = await proxyImage(u.searchParams);
       res.writeHead(200, { ...BASE_HEADERS, 'content-type': type, 'cache-control': 'public, max-age=86400' });

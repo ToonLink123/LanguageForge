@@ -29,6 +29,14 @@ Only what is on screen (plus a little look-ahead) is read and translated, neares
 
 You can also **drop, paste or pick an image** (screenshots, manga, menus) instead of a URL.
 
+## Interactive mode (age checks, logins, "next page")
+
+Press **Interact**, then tap the rendered page: the tap is clicked on the real site and the result comes back translated. Tapping a text field opens a box to type into it (passwords are masked). **← Back** returns to the previous page; **Forget site** deletes what was saved for it.
+
+- The server keeps nothing between requests. This tab remembers the site's cookies (in `localStorage`, per site) and the steps taken on the current page, and sends them with each capture, where they're replayed on a fresh, private browser profile. Logins and age-check answers therefore stick, including in normal reading mode.
+- What you type passes through the renderer (your server or your Vercel deployment) to reach the site, like any proxy. Typed text is never stored; the site's session cookies are stored on your device only.
+- Each tap is a full re-render, so allow a few seconds per step (more on Vercel). CAPTCHAs, two-factor prompts and sites that block datacenter browsers may still refuse; screenshot those yourself and use **Image…**.
+
 ## Phones
 
 `HOST=0.0.0.0 npm start` and open the printed `http://<your-pc>:5050` address on the phone (same Wi‑Fi). The PC renders the page; OCR and translation run on the phone.
