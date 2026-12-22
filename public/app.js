@@ -1,5 +1,5 @@
 import { LANGS, canRead, fromLangTag } from './languages.js';
-import { getTranslator, releaseTranslator } from './translator.js';
+import { getTranslator, releaseTranslator, translatorCached } from './translator.js';
 import { releaseOcr } from './ocr.js';
 import { mountGroup, paintGroup } from './paint.js';
 import { LOW_END, findBubbles, loadEngines, planTiles, readTile as readPageTile, translateText } from './pipeline.js';
@@ -10,10 +10,9 @@ import { browse, forgetSite, loadCookies, saveCookies, siteName } from './sessio
 const $ = (id) => document.getElementById(id);
 const form = $('form'), urlIn = $('url'), srcSel = $('src'), tgtSel = $('tgt'), qualSel = $('quality');
 const goBtn = $('go'), swapBtn = $('swap'), fileIn = $('file'), showOrig = $('showOriginal'), modelSel = $('model');
-const statusEl = $('status'), progressEl = $('progress'), actionBtn = $('action'), engineEl = $('engine');
+const statusEl = $('status'), progressEl = $('progress'), actionBtn = $('action'), engineEl = $('engine'), modeHint = $('modeHint');
 const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('drop'), fab = $('fab');
-const pageTitle = $('pageTitle'), pageLink = $('pageLink');
-const interactBtn = $('interact'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
+const interactBtn = $('interact'), readBtn = $('read'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
 const liveBtn = $('live'), scanSel = $('scanEvery'), liveFrame = $('liveFrame');
 
 // ---------- preferences ----------
@@ -31,7 +30,11 @@ qualSel.value = prefs.quality ?? '2';
 modelSel.value = prefs.model ?? 'auto';
 for (const sel of [srcSel, tgtSel, qualSel, modelSel]) if (sel.selectedIndex < 0) sel.selectedIndex = sel === qualSel ? 1 : 0;
 // mode: 'live' | 'interact' | 'read' (read = translate a snapshot, taps peek at the original).
-const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ src: srcSel.value, tgt: tgtSel.value, quality: qualSel.value, model: modelSel.value, mode: prefs.mode }));
+const savePrefs = () => {
+  swapBtn.disabled = srcSel.value === 'auto';
+  localStorage.setItem(PREFS_KEY, JSON.stringify({ src: srcSel.value, tgt: tgtSel.value, quality: qualSel.value, model: modelSel.value, mode: prefs.mode }));
+};
+swapBtn.disabled = srcSel.value === 'auto';
 const saveMode = () => {
   prefs.mode = live ? 'live' : interacting ? 'interact' : 'read';
   savePrefs();
@@ -42,21 +45,20 @@ qualSel.addEventListener('change', savePrefs);
 const MANGADEX_URL = /^(?:https?:\/\/)?(?:www\.)?mangadex\.org\/chapter\/[0-9a-f-]{36}(?:\/\d+)?/i;
 
 // Some sites put a bot check in front of the page that only the visitor's own browser can pass.
-// The panel explains the two ways on; it goes away when another address or image is opened.
-const install = $('install'), installHome = install?.parentNode;
+// The panel says so and holds the bookmark section; it goes away when another address or
+// image is opened.
+const install = $('install'), installHome = install.parentNode, installNext = install.nextElementSibling;
 let botPanel = null;
 
 function showBotCheck(url) {
   hideBotCheck();
   const el = document.createElement('section');
   el.className = 'botcheck';
-  el.setAttribute('role', 'alert');
+  const note = document.createElement('div');
+  note.setAttribute('role', 'alert');
   const h = document.createElement('h2');
-  h.textContent = 'This site checks that you are human';
+  h.textContent = 'Blocked by a bot check.';
   const p = document.createElement('p');
-  p.textContent = "That check only works on the site itself, so this app can't pass it. Two ways on:";
-  const ol = document.createElement('ol');
-  const one = document.createElement('li'), two = document.createElement('li');
   let href = '';
   try { href = /^https?:\/\//i.test(url) ? new URL(url).href : new URL(`https://${url}`).href; } catch {}
   if (href) {
@@ -65,36 +67,20 @@ function showBotCheck(url) {
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     a.textContent = 'Open the site';
-    one.append(a, ', pass the check, then run the bookmark on it. ');
-  } else one.append('Open the site, pass the check, then run the bookmark on it. ');
-  const steps = document.createElement('button');
-  steps.type = 'button';
-  steps.className = 'ghost-btn';
-  steps.textContent = 'Show install steps';
-  steps.addEventListener('click', () => {
-    if (!install) return;
-    el.append(install);
-    install.hidden = false;
-    install.querySelector('summary')?.focus();
-    steps.hidden = true;
-  });
-  one.append(steps);
-  two.append('Take a screenshot and paste it here, or use the ');
-  const b = document.createElement('b');
-  b.textContent = 'Image…';
-  two.append(b, ' button.');
-  ol.append(one, two);
-  el.append(h, p, ol);
+    p.append(a);
+  } else p.append('Open the site');
+  p.append(', pass the check, then run the bookmark there. Or paste a screenshot here.');
+  note.append(h, p);
+  el.append(note, install);
   $('main').prepend(el);
   botPanel = el;
-  el.style.scrollMarginTop = `${(document.querySelector('header')?.offsetHeight ?? 0) + 8}px`; // below the sticky header
+  setStatus('', false);
   el.scrollIntoView({ block: 'start' }); // Live had scrolled down to the frame
-  setStatus('Blocked by a bot check.', false, true);
 }
 
 function hideBotCheck() {
   if (!botPanel) return;
-  if (install && install.parentNode === botPanel) installHome.append(install);
+  installHome.insertBefore(install, installNext);
   botPanel.remove();
   botPanel = null;
 }
@@ -106,16 +92,16 @@ const publicOrigin = () => {
   const ok = location.protocol === 'https:' && h.includes('.') && !/^[\d.]+$/.test(h) && !/\.(local|localhost|internal|lan)$/i.test(h);
   return ok ? location.origin : APP_ORIGIN;
 };
-if (install) {
+{
   const href = bookmarkletHref(publicOrigin());
-  const link = $('bmLink'), copyBtn = $('bmCopy'), hint = $('bmHint');
+  const link = $('bmLink'), hint = $('bmHint');
   link.href = href;
   const say = (t) => { hint.textContent = t; };
   link.addEventListener('click', (e) => { // inside the app it would only run on this page
     e.preventDefault();
-    say('Drag this link to your bookmarks bar, or tap Copy. Click it on the manga page, not here.');
+    say('Drag or copy it.');
   });
-  copyBtn.addEventListener('click', async () => {
+  $('bmCopy').addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(href);
     } catch {
@@ -126,23 +112,25 @@ if (install) {
       t.select();
       const ok = document.execCommand?.('copy');
       t.remove();
-      if (!ok) return say("Couldn't copy. Drag the link instead.");
+      if (!ok) return say("Couldn't copy. Drag it.");
     }
     say('Copied.');
-    copyBtn.textContent = 'Copied';
-    setTimeout(() => { copyBtn.textContent = 'Copy'; say(''); }, 2500);
+    setTimeout(() => say(''), 2500);
   });
-  // The visitor's own device first and open.
+  // Only the steps for the visitor's own device.
   const ua = navigator.userAgent;
   const device = /Android/i.test(ua) ? 'android' : /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : 'desktop';
-  const mine = install.querySelector(`details[data-device="${device}"]`);
-  if (mine) {
-    mine.open = true;
-    mine.parentNode.prepend(mine);
-  }
+  for (const steps of install.querySelectorAll('[data-device]')) steps.hidden = steps.dataset.device !== device;
+  $('bmFirefox').hidden = !(device === 'android' && /Firefox/.test(ua));
 }
 
-const cantRead = (code) => `${LANGS[code].name} can only be translated into: no OCR model here reads its text.`;
+translatorCached('en', 'ja').then((cached) => { $('firstUse').hidden = cached; });
+
+const cantRead = (code) => `${LANGS[code].name} can't be read, only translated into.`;
+/** Why a page can't be translated yet: its language is unknown, unreadable or already the target. */
+const askLanguage = (src, tgt) => (!src ? 'Pick the language of the text.'
+  : !canRead(src) ? cantRead(src)
+  : `This page is already in ${LANGS[tgt].name}. If not, pick its language.`);
 
 // Changing a language re-translates what's on screen without capturing the page again.
 const retranslate = () => {
@@ -164,19 +152,18 @@ swapBtn.addEventListener('click', () => {
 let runId = 0;
 let busy = false;
 
+/** `progress`: 0 to 1 shows the bar, false or null hides it, undefined leaves it as it is. */
 function setStatus(text, progress, isError = false) {
   statusEl.textContent = text;
   statusEl.classList.toggle('error', isError);
   if (progress === undefined) return;
-  progressEl.hidden = progress === false;
-  if (progress === null) progressEl.removeAttribute('value');
-  else if (typeof progress === 'number') progressEl.value = progress;
+  progressEl.hidden = typeof progress !== 'number' || progress >= 1;
+  if (!progressEl.hidden) progressEl.value = progress;
 }
 
 function setBusy(on) {
   busy = on;
   goBtn.textContent = on ? 'Stop' : 'Translate';
-  goBtn.classList.toggle('stop', on);
 }
 
 function waitForClick(label) {
@@ -270,6 +257,16 @@ function createPage(p, i, manifest) {
   return pg;
 }
 
+/** From the start page to the reading view. */
+function leaveHome() {
+  empty.hidden = true;
+  stage.hidden = false;
+  fab.hidden = false;
+  document.body.classList.remove('home');
+}
+
+const setTitle = (t) => { document.title = t ? `${t} · Lens Translate` : 'Lens Translate'; };
+
 function showManifest(manifest) {
   if (view?.manifest === manifest) {
     for (const pg of view.pages) pg.overlay.replaceChildren();
@@ -278,19 +275,14 @@ function showManifest(manifest) {
   if (view?.manifest.local) for (const p of view.manifest.pages) URL.revokeObjectURL(p.src);
   view = { manifest, pages: manifest.pages.map((p, i) => createPage(p, i, manifest)) };
   pagesEl.replaceChildren(...view.pages.map((pg) => pg.frame));
-      pagesEl.classList.toggle('continuous', !!manifest.continuous); // one long page captured in pieces
-    updateInteractUi();
-  empty.hidden = true;
-  stage.hidden = false;
-  fab.hidden = false;
+  pagesEl.classList.toggle('continuous', !!manifest.continuous); // one long page captured in pieces
+  updateInteractUi();
+  leaveHome();
   // Measure now (the ResizeObserver reports a frame later) so pages get real sizes
   // before we scroll to the requested one.
   const cs = getComputedStyle(stage);
   stageW = Math.floor(stage.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight));
-  pageTitle.textContent = manifest.title || manifest.url || 'Image';
-  const safe = /^https?:\/\//i.test(manifest.url ?? '');
-  pageLink.textContent = safe ? manifest.url : '';
-  if (safe) pageLink.href = manifest.url; else pageLink.removeAttribute('href');
+  setTitle(manifest.title || manifest.url);
   view.pages.forEach(layoutPage);
   if (manifest.start) requestAnimationFrame(() => view.pages[manifest.start]?.frame.scrollIntoView({ block: 'start' }));
 }
@@ -303,21 +295,12 @@ showOrig.addEventListener('change', () => {
   pagesEl.classList.toggle('off', showOrig.checked);
   for (const doc of liveDocs()) doc.documentElement.classList.toggle('lens-off', showOrig.checked);
   session?.live?.text?.showOriginal(showOrig.checked);
-  fab.textContent = showOrig.checked ? 'Show translation' : 'Show original';
-  fab.classList.toggle('on', showOrig.checked);
+  fab.textContent = showOrig.checked ? 'Translation' : 'Original';
 });
 fab.addEventListener('click', () => {
   showOrig.checked = !showOrig.checked;
   showOrig.dispatchEvent(new Event('change'));
 });
-
-const scan = document.createElement('div');
-scan.className = 'scan';
-function showScan(pg, y, h) {
-  scan.style.top = `${y}px`;
-  scan.style.height = `${h}px`;
-  pg.overlay.append(scan);
-}
 
 // ---------- capture ----------
 function captureParams() {
@@ -339,19 +322,26 @@ const captureParamsFor = () => {
   return { width, mobile };
 };
 
+function updateModes() {
+  for (const [btn, on] of [[liveBtn, live], [interactBtn, interacting], [readBtn, !live && !interacting]]) {
+    btn.setAttribute('aria-pressed', String(on));
+    if (on) modeHint.textContent = btn.title;
+  }
+}
+
 function updateInteractUi() {
-  interactBtn.setAttribute('aria-pressed', String(interacting));
+  updateModes();
   pagesEl.classList.toggle('interacting', interacting && view?.manifest.kind === 'screenshot'); // pages/images stay tappable
   backBtn.hidden = !interacting || !browse.history.length;
   forgetBtn.hidden = !interacting || !browse.url;
 }
 
 interactBtn.addEventListener('click', () => {
-  interacting = !interacting;
-  if (interacting && live) { live = false; closeLive(); updateLiveUi(); }
+  if (interacting) return;
+  interacting = true;
+  if (live) { live = false; closeLive(); updateLiveUi(); }
   saveMode();
   updateInteractUi();
-  if (!interacting) return;
   const m = view?.manifest;
   if (m?.kind === 'screenshot' || m?.kind === 'pages') {
     // Re-render with pop-ups kept (they are removed for reading) so they can be clicked.
@@ -360,9 +350,21 @@ interactBtn.addEventListener('click', () => {
   } else if (urlIn.value.trim()) {
     Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
     run({ url: urlIn.value.trim(), raw: true });
-  } else {
-    setStatus('Interactive mode: enter a URL, then tap the page to click links, buttons and pop-ups.', false);
   }
+});
+
+readBtn.addEventListener('click', () => {
+  if (live) {
+    // Back to a translated snapshot of the page that was open.
+    const url = liveOpen && (urlIn.value.trim() || view?.manifest.url);
+    live = false;
+    closeLive();
+    updateLiveUi();
+    if (url) run({ url });
+    else view?.pages.forEach(layoutPage);
+  } else interacting = false;
+  saveMode();
+  updateInteractUi();
 });
 
 backBtn.addEventListener('click', () => {
@@ -375,7 +377,7 @@ backBtn.addEventListener('click', () => {
 
 forgetBtn.addEventListener('click', () => {
   forgetSite(browse.url);
-  setStatus(`Forgot the cookies and logins saved for ${siteName(browse.url)}.`, false);
+  setStatus(`Forgot ${siteName(browse.url)}.`, false);
 });
 
 /** Page coordinates (CSS px of the captured layout) of a tap on the rendered page. */
@@ -395,17 +397,13 @@ function pagePoint(e) {
 }
 
 function clickPage(e) {
-  if (view?.manifest.kind !== 'screenshot') {
-    setStatus('Interactive mode works on rendered web pages. Turn it on, then open the page again.', false);
-    return;
-  }
-  if (capturing) return void setStatus('Still loading the last click…', undefined);
+  if (capturing) return void setStatus('Still loading…');
   const pt = pagePoint(e);
   if (!pt) return;
-  const ripple = document.createElement('div');
-  ripple.className = 'ripple';
-  Object.assign(ripple.style, { left: `${pt.fx}px`, top: `${pt.fy}px` });
-  pt.frame.append(ripple);
+  const mark = document.createElement('div');
+  mark.className = 'tap-mark';
+  Object.assign(mark.style, { left: `${pt.fx}px`, top: `${pt.fy}px` });
+  pt.frame.append(mark);
   doActions([{ type: 'click', x: Math.round(pt.x), y: Math.round(pt.y) }]);
 }
 
@@ -435,7 +433,7 @@ function openTypeDialog(focus) {
   const input = typeDialog.querySelector('input');
   input.type = focus.kind === 'password' ? 'password' : 'text';
   input.value = '';
-  typeDialog.querySelector('.type-label').textContent = focus.label ? `Type into “${focus.label}”` : 'Type into the selected field';
+  typeDialog.querySelector('.type-label').textContent = focus.label || (focus.kind === 'password' ? 'Password' : 'Text');
   typeDialog.showModal();
   input.focus();
 }
@@ -463,7 +461,7 @@ async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
     const r = await fetch('/api/capture', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const res = await r.json().catch(() => ({}));
     if (r.status === 504 && !res.error) {
-      throw new Error('The page took too long to render on the server. Try again (it is faster once the server is warm), or screenshot the page and use Image….');
+      throw new Error('The page took too long. Try again, or paste a screenshot of it.');
     }
     if (!r.ok) throw Object.assign(new Error(res.error || `${r.status} ${r.statusText}`), { code: res.code });
     return res;
@@ -483,7 +481,7 @@ function newSession() {
   session?.dispose();
   const id = ++runId;
   const s = {
-    id, ready: false, working: false, tiles: [], queue: new Set(), blocks: 0, t0: performance.now(), notes: '',
+    id, ready: false, working: false, tiles: [], queue: new Set(), blocks: 0, notes: '',
     stale: () => id !== runId,
     dispose() { this.io.disconnect(); this.queue.clear(); this.live?.text?.stop(); },
     update: () => {
@@ -503,8 +501,6 @@ function newSession() {
   session = s;
   return s;
 }
-
-// ---------- speech bubbles, found in a worker ----------
 
 async function addPage(s, pg) {
   if (pg.tiledFor === s.id) return;
@@ -569,7 +565,6 @@ async function pump(s) {
     }
   } finally {
     s.working = false;
-    scan.remove();
     if (!s.stale()) {
       if (!s.live) setBusy(false);
       s.update();
@@ -580,13 +575,9 @@ async function pump(s) {
 
 async function readTile(s, t) {
   const { pg } = t;
-  const plans = await readPageTile(s, pg, t, () => showScan(pg, t.y, t.h));
+  const plans = await readPageTile(s, pg, t);
   return s.stale() ? [] : plans.map((plan) => mountGroup(pg.overlay, plan));
 }
-
-// Each speech bubble gets an OCR pass of its own: cropped, cleaned of the artwork
-// around it and enlarged, comic lettering reads far better than in the full page.
-// Small MT models sometimes loop ("R//////…"): collapse runs and cap the length.
 
 async function translateTile(s, t, items) {
   for (const it of items) {
@@ -614,28 +605,24 @@ function renderStatus(s) {
   const total = s.tiles.length;
   const done = s.tiles.filter((t) => t.done).length;
   if (s.live) {
-    const every = Number(scanSel.value) / 1000;
     const text = s.live.text.counts;
-    const all = total + text.total;
-    setStatus(`Live · ${s.blocks} blocks translated · checking for changes every ${every}s${s.working ? ' · reading images…' : text.done < text.total ? ' · translating text…' : ''}`, all ? (done + text.done) / all : 1);
+    const translating = text.done < text.total;
+    setStatus(s.working ? 'Reading images…' : translating ? 'Translating…' : s.blocks ? `${s.blocks} translated` : '',
+      (s.working || translating) && (done + text.done) / (total + text.total));
     return;
   }
   const loading = s.pendingPages > 0 || view.pages.some((pg) => !pg.loaded && !pg.failed);
-  const frac = total ? done / total : 0;
   if (s.working) {
-    setStatus(`Translating what's on screen… ${s.blocks} blocks`, frac);
+    setStatus('Reading…', total ? done / total : 0);
   } else if (done < total || loading) {
-    setStatus(`${s.blocks} blocks translated · scroll and the rest translates as you read`, frac);
+    setStatus(s.blocks ? `${s.blocks} translated` : '', false);
   } else if (!s.finished) {
     s.finished = true;
-    const secs = ((performance.now() - s.t0) / 1000).toFixed(1);
-    setStatus(`Done: ${s.blocks} blocks in ${secs}s${s.notes}. Tap a block to see the original.`, 1);
+    setStatus(`${s.blocks ? `${s.blocks} translated` : 'No text found'}${s.notes}`, 1);
     if (LOW_END) { releaseOcr(); releaseTranslator(); }
   }
 }
 
-// ---------- run ----------
-/** Translator + OCR engine + language detector for a session; false if it went stale. */
 // ---------- Live mode (self-hosted): browse the real site, translate as it changes ----------
 // The page is shown through the rewriting proxy (lib/proxy.js) in an iframe on our
 // origin, so the visitor uses it normally while we read it. Every scan looks for pictures
@@ -678,9 +665,10 @@ function liveDocs() {
 }
 
 function updateLiveUi() {
-  liveBtn.setAttribute('aria-pressed', String(live));
-  scanSel.hidden = !live;
+  updateModes();
+  $('scanRow').hidden = !live;
   const showing = live && liveOpen;
+  document.body.classList.toggle('live', showing);
   liveFrame.hidden = !showing;
   pagesEl.hidden = showing;
 }
@@ -697,25 +685,14 @@ function closeLive() {
 }
 
 liveBtn.addEventListener('click', () => {
-  if (!liveAvailable) {
-    setStatus('Live mode needs the self-hosted server (npm start): it works by proxying sites, which Vercel does not allow. Interact mode works here instead.', false);
-    return;
-  }
-  live = !live;
-  if (live && interacting) { interacting = false; updateInteractUi(); }
+  if (live) return;
+  live = true;
+  interacting = false;
   saveMode();
-  const url = urlIn.value.trim() || view?.manifest.url;
-  if (!live) {
-    // Back to a translated snapshot of the page that was open.
-    const wasOpen = liveOpen;
-    closeLive();
-    if (wasOpen && url) run({ url });
-    else if (view) view.pages.forEach(layoutPage);
-    return;
-  }
+  updateInteractUi();
   updateLiveUi();
+  const url = urlIn.value.trim() || view?.manifest.url;
   if (url) openLive(url);
-  else setStatus('Live mode: enter a URL and press Translate.', false);
 });
 
 scanSel.addEventListener('change', () => {
@@ -730,14 +707,12 @@ function openLive(url) {
     return void run({ url });
   }
   let target;
-  try { target = proxied(url); } catch { return void setStatus('That does not look like a valid URL.', false, true); }
+  try { target = proxied(url); } catch { return void setStatus('Not a valid URL.', false, true); }
   history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
   if (session && !session.live) cancel(); // a snapshot was being translated
-  setStatus(`Opening ${url}…`, null);
+  setStatus('Loading…', null);
   liveOpen = true;
-  empty.hidden = true;
-  stage.hidden = false;
-  fab.hidden = false;
+  leaveHome();
   updateLiveUi();
   liveFrame.src = target;
   // Start reading as soon as the page's HTML is in (DOMContentLoaded), not after
@@ -773,14 +748,12 @@ async function startLiveSession() {
   if (doc?.documentElement?.hasAttribute('data-lens-botcheck')) return void showBotCheck(real || urlIn.value); // our proxy's own page for a bot check
   hideBotCheck();
   if (!doc?.documentElement) {
-    setStatus('Live: that link left the proxy, so this page can\'t be read. Use Back in the page, or open the address again.', false);
+    setStatus('That link left Live mode. Go back, or open the address again.', false);
     return;
   }
   if (real) {
     urlIn.value = real;
-    pageTitle.textContent = doc.title || real;
-    pageLink.textContent = real;
-    pageLink.href = real;
+    setTitle(doc.title || real);
   }
   if (session?.live) for (const entry of session.live.entries.values()) entry.layer.remove(); // language changed
   const s = newSession();
@@ -791,7 +764,7 @@ async function startLiveSession() {
   srcSel.classList.remove('attention');
   if (!canRead(src) || src === tgt) {
     srcSel.classList.add('attention');
-    setStatus(!src ? 'Live: pick the language of the page under "From".' : !canRead(src) ? cantRead(src) : `Live: the page says it's in ${LANGS[tgt].name}. If its text is in another language, pick it under "From".`, false);
+    setStatus(askLanguage(src, tgt), false);
     return;
   }
   const onModelProgress = (pr) => { if (!s.stale()) setStatus(`${pr.label} · ${Math.round(pr.progress * 100)}%`, pr.progress); };
@@ -960,6 +933,7 @@ function watchLiveDoc(doc) {
   win.addEventListener('resize', kick, { passive: true });
 }
 
+/** Translator + OCR engine + language detector for a session; false if it went stale. */
 async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProgress }) {
   s.src = src;
   s.tgt = tgt;
@@ -969,7 +943,7 @@ async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProg
     stale: s.stale,
     onPhase: (text) => setStatus(text, null),
     askTap: (label) => {
-      setStatus('Chrome needs one tap to download the on-device language pack.', false);
+      setStatus('Chrome needs a language pack.', false);
       return waitForClick(label);
     },
   });
@@ -978,10 +952,11 @@ async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProg
   const memoKey = `${src}>${tgt}:${model}`;
   if (!memos.has(memoKey)) memos.set(memoKey, new Map());
   s.memo = memos.get(memoKey);
-  engineEl.textContent = `${LANGS[src].name} → ${LANGS[tgt].name} · OCR: ${s.ocr.name} · ${s.translator.name}`;
+  engineEl.textContent = model === 'auto' && s.translator.name === 'Chrome' ? "Using Chrome. PLaMo 3 can't translate this here." : '';
   return true;
 }
 
+// ---------- run ----------
 async function run(input) {
   closeLive();
   hideBotCheck();
@@ -1003,7 +978,7 @@ async function run(input) {
   try {
     let manifest = input.manifest;
     if (!manifest && input.url) {
-      setStatus(input.actions?.length ? 'Clicking on the page…' : `Opening ${input.url}…`, null);
+      setStatus('Loading…', null);
       manifest = await fetchManifest(input.url, picked, input);
       if (!s.stale()) afterCapture(input, manifest);
     }
@@ -1018,16 +993,14 @@ async function run(input) {
     const src = picked === 'auto' ? fromLangTag(manifest.lang) : picked;
     if (!canRead(src) || src === tgt) {
       srcSel.classList.add('attention');
-      setStatus(!src
-        ? (manifest.kind === 'image' ? 'Pick the language of the text under "From".' : `Couldn't tell the page's language${manifest.lang ? ` ("${manifest.lang}")` : ''} — pick it under "From".`)
-        : !canRead(src) ? cantRead(src) : `The page says it's in ${LANGS[tgt].name}. If the text (e.g. inside images) is in another language, pick it under "From".`, false);
+      setStatus(askLanguage(src, tgt), false);
       setBusy(false);
       return;
     }
     if (!(await prepare(s, { src, tgt, model, pending: src === picked ? early : null, sparse: manifest.kind !== 'screenshot', onModelProgress }))) return;
     const declared = manifest.kind === 'screenshot' ? fromLangTag(manifest.lang) : null;
-    if (manifest.truncated) s.notes += ' · page cut at max height';
-    if (declared && declared !== src) s.notes += ` · the page declares lang="${manifest.lang}"`;
+    if (manifest.truncated) s.notes += ' · page cut short';
+    if (declared && declared !== src) s.notes += ` · page says ${LANGS[declared].name}`;
 
     s.ready = true;
     for (const pg of view.pages) if (pg.loaded) addPage(s, pg);
@@ -1045,9 +1018,8 @@ async function run(input) {
 function cancel() {
   session?.dispose();
   runId++;
-  scan.remove();
   setBusy(false);
-  setStatus('Stopped.', false);
+  setStatus('', false);
 }
 
 // ---------- inputs ----------
@@ -1101,6 +1073,7 @@ configReady.then(() => {
   const mode = prefs.mode ?? 'live';
   live = mode === 'live' && liveAvailable;
   interacting = !live && mode !== 'read';
+  liveBtn.hidden = !liveAvailable;
   updateLiveUi();
   updateInteractUi();
   if (initial) {

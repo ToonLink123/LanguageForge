@@ -39,7 +39,7 @@ const tag = (v) => (typeof v === 'string' ? v.slice(0, 40) : '');
 
 // ---------- the one tap Chrome needs inside this frame ----------
 // The page makes the frame visible as a strip while this is open.
-function askTap(label, text = 'Chrome needs one tap to download its language pack.', action = null) {
+function askTap(label, text = 'Chrome needs a language pack.', action = null) {
   $('stripText').textContent = text;
   $('tap').textContent = label;
   document.body.classList.add('tap');
@@ -106,7 +106,7 @@ const onProgress = (p) => {
   let loaded = 0;
   let total = 0;
   for (const [l, t] of downloads.values()) { loaded += l; total += t; }
-  post({ type: 'progress', label: downloads.size > 1 ? 'Downloading models (one-time)' : label, loaded, total });
+  post({ type: 'progress', label: downloads.size > 1 ? 'Downloading models' : label, loaded, total });
 };
 
 // Chrome can hand this frame the app's own model caches (one allow, from a real tap), so
@@ -121,8 +121,8 @@ async function offerSharing(job) {
   if ((await storageAccessState()) !== 'prompt') return;
   let sharing = null;
   const answer = await askTap(
-    'Reuse downloaded models',
-    'Models you downloaded on other sites can be reused. Chrome asks you to allow it.',
+    'Reuse',
+    'Reuse models downloaded on other sites? Chrome will ask you to allow it.',
     () => { sharing = shareAppCaches(); },
   );
   if (answer === 'tap') await sharing;
@@ -134,14 +134,8 @@ async function ensureEngines(job, stale) {
   downloads.clear();
   await offerSharing(job);
   if (stale()) return null;
-  // Before the first big download, say what it means in this browser.
-  if (!(await modelsCached(job))) {
-    post({
-      type: 'notice',
-      text: cachesShared()
-        ? 'First use: downloading the models once; they are shared with your other sites.'
-        : 'First use on this site: the models download once for this site (this browser keeps them separate for each site).',
-    });
+  if (!cachesShared() && !(await modelsCached(job))) {
+    post({ type: 'notice', text: 'This browser downloads the models again for each site.' });
   }
   const loaded = await loadEngines({
     src: job.src, tgt: job.tgt, model: 'auto', parallel: true, stale, askTap, onProgress,
@@ -205,7 +199,7 @@ async function runJob(job) {
     for (const tile of planTiles(pg.bubbles, pg.h, k, true, Math.round(700 * k))) {
       await behind.at(-2); // reading never runs more than a tile ahead of the translation
       if (stale()) return;
-      post({ type: 'phase', text: 'Reading text…' });
+      post({ type: 'phase', text: 'Reading…' });
       translate(await readTile(read, pg, tile));
       behind.push(translating);
     }

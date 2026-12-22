@@ -13,10 +13,10 @@ function paddleModels(lang, lite) {
   const detSize = lite ? 'tiny' : 'small';
   const det = `${PADDLE}PP-OCRv6_${detSize}_det_onnx`;
   if (lang.paddle !== 'v6') {
-    return { det, rec: `${PADDLE}${lang.paddle}_PP-OCRv5_mobile_rec_onnx`, name: `PaddleOCR PP-OCRv6 ${detSize} + ${lang.paddle} PP-OCRv5` };
+    return { det, rec: `${PADDLE}${lang.paddle}_PP-OCRv5_mobile_rec_onnx` };
   }
   const recSize = lite && !lang.paddleNoTiny ? 'tiny' : 'small'; // tiny has no Japanese
-  return { det, rec: `${PADDLE}PP-OCRv6_${recSize}_rec_onnx`, name: `PaddleOCR PP-OCRv6 ${recSize}` };
+  return { det, rec: `${PADDLE}PP-OCRv6_${recSize}_rec_onnx` };
 }
 
 function paddleCall(msg, transfer = [], onProgress) {
@@ -62,16 +62,15 @@ export async function getOcr(lang, { lite = false, onProgress } = {}) {
   if (!models) throw new Error(`${lang.name} text can't be read: no OCR model covers it.`);
   paddle ??= startPaddle();
   const files = new Map();
-  const { gpu } = await paddleCall({ type: 'load', det: models.det, rec: models.rec }, [], (p) => {
+  await paddleCall({ type: 'load', det: models.det, rec: models.rec }, [], (p) => {
     if (!p.total) return;
     files.set(p.file, [p.loaded, p.total]);
     let loaded = 0, total = 0;
     for (const [l, t] of files.values()) { loaded += l; total += t; }
-    onProgress?.({ label: `Downloading OCR models (${models.name})`, progress: loaded / total, loaded, total });
+    onProgress?.({ label: 'Downloading OCR', progress: loaded / total, loaded, total });
   });
   const opts = { maxSide: lite ? 1280 : 1600, vertical: !!lang.cjk };
   return {
-    name: `${models.name} (${gpu ? 'WebGPU' : 'CPU'})`,
     async recognize(canvas) {
       const bitmap = await createImageBitmap(canvas);
       return paddleCall({ type: 'recognize', bitmap, opts }, [bitmap]);

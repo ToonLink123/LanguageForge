@@ -3,30 +3,14 @@
 .sentinel { position: absolute; left: 0; right: 0; pointer-events: none; }
 
 .tgroup { display: contents; }
-.mask, .tline { position: absolute; cursor: pointer; transition: opacity .15s; }
-.mask { border-radius: 2px; background: var(--bg-c); }
+.mask, .tline, .bmask { position: absolute; cursor: pointer; }
+.mask { background: var(--bg-c); }
 .tline {
   color: var(--fg-c); white-space: pre; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box;
   font-family: system-ui, -apple-system, "Segoe UI", "Noto Sans", "Hiragino Sans", "Yu Gothic UI", "Microsoft YaHei", "Malgun Gothic", sans-serif;
 }
-.tgroup.pending .mask { background: rgba(99, 102, 241, .17); outline: 2px dashed rgba(99, 102, 241, .8); animation: pulse 1.2s ease-in-out infinite; }
+.tgroup.pending .mask { background: rgba(128, 128, 128, .35); } /* read, not translated yet */
 .tgroup.peek > * { opacity: 0; }
-.bmask { position: absolute; cursor: pointer; transition: opacity .15s; }
-/* Animations only touch opacity/transform: they run on the compositor, not on the
-   main thread that the site in Live mode needs for scrolling and taps. */
-@keyframes pulse { 50% { opacity: .55; } }
-
-.scan {
-  position: absolute; left: 0; right: 0; pointer-events: none; overflow: hidden;
-  background: rgba(99, 102, 241, .06); transition: top .35s ease, height .35s ease;
-}
-.scan::after {
-  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 18%; will-change: transform;
-  background: linear-gradient(180deg, transparent, rgba(99, 102, 241, .35));
-  border-bottom: 4px solid rgba(129, 140, 248, .9);
-  animation: sweep 1.6s ease-in-out infinite;
-}
-@keyframes sweep { from { transform: translateY(-100%); } to { transform: translateY(556%); } }
 
 /* Live mode: one layer per manga image in #lens-root (document coordinates), so
    they scroll with the page without any script running. */

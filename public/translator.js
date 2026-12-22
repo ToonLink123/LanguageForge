@@ -5,7 +5,7 @@ import { gpuSupport } from './gpu.js';
 import { LANGS } from './languages.js';
 import { MT_CACHE, PLAMO_FILES, bridgeCaches, cachedAll } from './modelcache.js';
 
-const PLAMO = 'PLaMo 3 Translate 0.8B';
+const PLAMO = 'PLaMo 3';
 const cache = new Map();
 const pending = new Map();
 let worker = null;
@@ -32,7 +32,7 @@ export function getTranslator(src, tgt, model, onProgress) {
 
 async function create(src, tgt, model, onProgress) {
   // Both WebGPU and Chrome's translator exist on secure pages only.
-  if (!isSecureContext) throw new Error('Translation only works on a secure address: open this app over https:// or on localhost.');
+  if (!isSecureContext) throw new Error('Translation needs https:// or localhost.');
   let why = null;
   if (model !== 'chrome') {
     why = await plamoBlocked(src, tgt);
@@ -50,14 +50,14 @@ async function create(src, tgt, model, onProgress) {
   if (chrome) return chrome;
   const pair = `${LANGS[src].name} → ${LANGS[tgt].name}`;
   throw new Error(why
-    ? `${why} Chrome's built-in translator, the backup, isn't available here for ${pair}.`
-    : `Chrome's built-in translator isn't available here for ${pair}. Pick PLaMo in the model menu.`);
+    ? `${why} Chrome can't translate ${pair} here either.`
+    : `Chrome can't translate ${pair} here. Pick ${PLAMO} in Settings.`);
 }
 
 /** Why PLaMo can't translate this pair on this device, or null when it can. */
 async function plamoBlocked(src, tgt) {
   for (const l of [src, tgt]) if (!LANGS[l].plamo) return `${PLAMO} doesn't know ${LANGS[l].name}.`;
-  if (!(await gpuSupport()).f16) return `${PLAMO} needs WebGPU with 16-bit float support, which this browser or graphics card doesn't offer.`;
+  if (!(await gpuSupport()).f16) return `${PLAMO} needs WebGPU with 16-bit floats, which this browser or graphics card lacks.`;
   return plamoError && `${PLAMO} failed to start (${plamoError.message}).`;
 }
 
@@ -74,10 +74,10 @@ async function createPlamo(src, tgt, onProgress) {
     let done = 0;
     let all = 0;
     for (const [l, t] of files.values()) { done += l; all += t; }
-    onProgress?.({ label: `Downloading ${PLAMO} (one-time)`, progress: done / all, loaded: done, total: all });
+    onProgress?.({ label: `Downloading ${PLAMO}`, progress: done / all, loaded: done, total: all });
   });
   return {
-    name: `${PLAMO} (WebGPU)`,
+    name: PLAMO,
     translate: (text) => call({ type: 'translate', src: LANGS[src].plamo, tgt: LANGS[tgt].plamo, text }),
   };
 }
@@ -100,7 +100,7 @@ async function createChrome(src, tgt, onProgress) {
           onProgress?.({ label: 'Downloading Chrome language pack', progress: e.loaded }));
       },
     });
-    return { name: 'Chrome built-in AI', translate: (text) => t.translate(text) };
+    return { name: 'Chrome', translate: (text) => t.translate(text) };
   } catch (e) {
     if (e?.name === 'NotAllowedError') throw e;
     console.warn('Chrome Translator failed', e);

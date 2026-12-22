@@ -35,7 +35,7 @@
   let stripOpen = false;
   let engineAltered = false;
   let showingOriginal = false;
-  const counts = { page: 0, server: 0, unreadable: 0, botCheck: 0, tooBig: 0 };
+  const counts = { server: 0, unreadable: 0, botCheck: 0, tooBig: 0 };
   let translated = 0;
   const entries = new Map(); // element -> entry
   const hostWay = new Map(); // image host -> the way that worked
@@ -50,15 +50,15 @@
     '.g{display:contents}',
     '.layer{position:absolute;left:0;top:0;transform-origin:0 0}',
     '.pg{position:relative;contain:strict;pointer-events:none}',
-    '.pg.busy{outline:2px dashed rgba(129,140,248,.9);outline-offset:-2px;background:rgba(99,102,241,.08)}',
-    '.m{position:absolute;border-radius:2px}',
+    '.pg.busy{outline:2px dashed #888;outline-offset:-2px}',
+    '.m{position:absolute}',
     '.b{position:absolute}',
     `.t{position:absolute;box-sizing:border-box;white-space:pre;overflow:hidden;text-overflow:ellipsis;font-family:${FONT}}`,
-    `.pill{position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));max-width:calc(100vw - 16px);box-sizing:border-box;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:14px;background:rgba(30,27,75,.96);color:#fff;font:13px/1.35 ${FONT};pointer-events:auto;box-shadow:0 4px 18px rgba(0,0,0,.4)}`,
+    `.pill{position:fixed;right:max(8px,env(safe-area-inset-right));bottom:max(8px,env(safe-area-inset-bottom));max-width:calc(100vw - 16px);box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:8px;border:1px solid #fff;outline:1px solid #000;background:#000;color:#fff;font:13px/1.35 ${FONT};pointer-events:auto}`,
     '.msg{margin:0;padding:0 2px;max-width:340px;overflow-wrap:anywhere}',
     '.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}',
-    `.pill select,.pill button{min-height:40px;min-width:40px;box-sizing:border-box;max-width:100%;padding:0 10px;border:0;border-radius:10px;background:#312e81;color:#fff;font:16px ${FONT}}`,
-    '.pill button.hot{background:#818cf8}',
+    `.pill select,.pill button{min-height:40px;min-width:40px;box-sizing:border-box;max-width:100%;padding:0 10px;border:1px solid #fff;border-radius:0;background:#000;color:#fff;font:16px ${FONT}}`,
+    '.pill button.hot{background:#fff;color:#000}',
   ];
   try {
     const sheet = new CSSStyleSheet();
@@ -86,7 +86,7 @@
   const toSel = make('select');
   fromSel.setAttribute('aria-label', 'From');
   toSel.setAttribute('aria-label', 'To');
-  const origBtn = make('button', '', 'Show original');
+  const origBtn = make('button', '', 'Original');
   const closeBtn = make('button', 'hot', 'Close');
   origBtn.type = closeBtn.type = 'button';
   row.append(fromSel, toSel, origBtn, closeBtn);
@@ -99,7 +99,7 @@
   // Tiny and nearly transparent, but rendered: browsers throttle hidden frames hard.
   function setFrame(strip) {
     frame.style.cssText = strip
-      ? `position:fixed;left:max(8px,env(safe-area-inset-left));bottom:calc(max(8px,env(safe-area-inset-bottom)) + ${pill.offsetHeight + 16}px);width:min(380px,calc(100vw - 16px));height:104px;border:0;border-radius:12px;opacity:1;pointer-events:auto;box-shadow:0 4px 18px rgba(0,0,0,.4)`
+      ? `position:fixed;left:max(8px,env(safe-area-inset-left));bottom:calc(max(8px,env(safe-area-inset-bottom)) + ${pill.offsetHeight + 16}px);width:min(380px,calc(100vw - 16px));height:104px;border:0;opacity:1;pointer-events:auto`
       : 'position:fixed;left:0;bottom:0;width:4px;height:4px;border:0;opacity:.01;pointer-events:none';
   }
   frame.title = 'Lens translator';
@@ -110,13 +110,13 @@
   setFrame(false);
 
   const startTimer = setTimeout(() => {
-    if (!ready) stop('The translator could not load: this site blocks it, or the app is unreachable. You can paste a screenshot into the app instead.');
+    if (!ready) stop("Couldn't load: this site blocks it, or the app is down. Paste a screenshot into the app instead.");
   }, ENGINE_WAIT);
 
   // A site's Content-Security-Policy refusing our frame is reported at once.
   const onCsp = (e) => {
     if (/^(frame|child)-src/.test(e.violatedDirective) && String(e.blockedURI).startsWith(ORIGIN)) {
-      stop('This site blocks the translator frame. You can paste a screenshot into the app instead.');
+      stop('This site blocks the translator. Paste a screenshot into the app instead.');
     }
   };
   document.addEventListener('securitypolicyviolation', onCsp);
@@ -140,7 +140,6 @@
 
   // ---------- the pill ----------
   const mb = (n) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
-  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
   function looksLikeChallenge() {
     const t = document.title;
@@ -153,23 +152,23 @@
     const out = [];
     const known = entries.size;
     if (fatal) out.push(fatal);
-    else if (!ready) out.push('Starting the translator…');
-    else if (!src) out.push('Pick the language of the text under From.');
-    else if (src === tgt) out.push('The page says it is in the same language as the target. If the images are in another language, pick it under From.');
-    else if (stripOpen) out.push('Tap a button in the strip next to this box. If you do nothing it carries on by itself.');
-    else if (progress) out.push(`${progress.label}${progress.total ? ` · ${mb(progress.loaded)} / ${mb(progress.total)}` : ''} · Close cancels`);
-    else if (counts.botCheck) out.push('The image server asks for a bot check. Pass it in this browser, then run the bookmark again.');
+    else if (!ready) out.push('Loading…');
+    else if (!src) out.push('Pick the language of the text.');
+    else if (src === tgt) out.push(`This page is already in ${toSel.selectedOptions[0].text}. If not, pick its language.`);
+    else if (progress) out.push(`${progress.label}${progress.total ? ` · ${mb(progress.loaded)} / ${mb(progress.total)}` : ''}`);
+    else if (counts.botCheck) out.push('The images are behind a bot check. Pass it, then run the bookmark again.');
     else if (!known) out.push(looksLikeChallenge()
-      ? 'This looks like a bot-check page. Pass it, then run the bookmark again.'
-      : 'No large images found yet. Scroll: images are picked up as they appear.');
-    else out.push(`${plural(translated, 'image', 'images')} translated${active ? ` · ${phase || 'reading…'}` : ''}`);
+      ? 'Pass the bot check, then run the bookmark again.'
+      : 'No large images yet. Scroll.');
+    else {
+      if (translated) out.push(`${translated} ${translated === 1 ? 'image' : 'images'} translated`);
+      if (active) out.push(phase);
+    }
     if (notice && !fatal && ready) out.push(notice);
-    // How each image was got: from the page in this browser, through the app's server, or not at all.
-    if (counts.page && (counts.server || counts.unreadable)) out.push(`${plural(counts.page, 'image', 'images')} read from this page`);
-    if (counts.server) out.push(`${plural(counts.server, 'image', 'images')} came through the app's server (only the address was sent)`);
-    if (counts.unreadable) out.push(`${plural(counts.unreadable, 'image', 'images')} could not be read (this site blocks it). Paste a screenshot into the app instead.`);
-    if (counts.tooBig) out.push(`${plural(counts.tooBig, 'image is', 'images are')} too large for this device.`);
-    if (engineAltered || canvasNoisy) out.push('Your browser alters canvas pixels (fingerprinting protection), so reading may fail.');
+    if (counts.server) out.push(`${counts.server} fetched by the app's server`);
+    if (counts.unreadable) out.push(`${counts.unreadable} couldn't be read: paste a screenshot into the app instead`);
+    if (counts.tooBig) out.push(`${counts.tooBig} too large`);
+    if (engineAltered || canvasNoisy) out.push("This browser's fingerprinting protection can garble the text");
     msg.textContent = out.join(' · ');
   }
 
@@ -179,7 +178,7 @@
   origBtn.addEventListener('click', () => {
     showingOriginal = !showingOriginal;
     layersRoot.style.display = showingOriginal ? 'none' : '';
-    origBtn.textContent = showingOriginal ? 'Show translation' : 'Show original';
+    origBtn.textContent = showingOriginal ? 'Translation' : 'Original';
   });
 
   function fillLanguages(langs) {
@@ -203,7 +202,7 @@
       cur = null;
     }
     for (const e of entries.values()) reset(e);
-    Object.assign(counts, { page: 0, server: 0, unreadable: 0, botCheck: 0, tooBig: 0 });
+    Object.assign(counts, { server: 0, unreadable: 0, botCheck: 0, tooBig: 0 });
     translated = 0;
     fatal = '';
     render();
@@ -478,7 +477,7 @@
     const token = (e.token = {});
     active = e;
     e.state = 'busy';
-    phase = 'getting the image…';
+    phase = 'Loading…';
     if (!e.layer) {
       e.layer = make('div', 'layer');
       e.pg = make('div', 'pg busy');
@@ -495,7 +494,7 @@
       const bytes = await acquire(e);
       if (closed || e.token !== token) return;
       const id = ++seq;
-      phase = 'reading…';
+      phase = 'Reading…';
       render();
       result = await new Promise((resolve) => {
         cur = { id, resolve, via: 'page' };
@@ -522,7 +521,7 @@
       e.state = 'done';
       notice = '';
       translated++;
-      counts[via === 'server' ? 'server' : 'page']++;
+      if (via === 'server') counts.server++;
       return;
     }
     removeLayer(e);
@@ -531,7 +530,7 @@
     if (code === 'bot-check') counts.botCheck++;
     else if (code === 'too-big') counts.tooBig++;
     else if (code === 'unreadable' || code === 'fetch' || code === 'decode') { counts.unreadable++; e.counted = 'unreadable'; }
-    else if (code === 'engine') fatal = `The translator failed: ${result.message || 'unknown error'}. Close and run the bookmark again.`;
+    else if (code === 'engine') fatal = `Failed: ${(result.message || 'unknown error').replace(/\.$/, '')}. Close this and run the bookmark again.`;
     else if (code === 'busy') e.state = 'new';
   }
 

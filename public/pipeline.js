@@ -91,9 +91,8 @@ const ctx = canvas.getContext('2d', { willReadFrequently: true });
 /**
  * Reads the text of one tile and plans how to cover it (see paint.js planGroup).
  * job = { ocr, src, tgt, sparse, stale() }; pg = { img, w, h, k, bubbles }; t = { y, h, pad }.
- * `onScan` runs once the tile is known to hold something worth reading.
  */
-export async function readTile(job, pg, t, onScan) {
+export async function readTile(job, pg, t) {
   const { ocr, src, tgt, sparse, stale } = job;
   const top = Math.max(0, t.y - t.pad);
   const bottom = Math.min(pg.h, t.y + t.h + t.pad);
@@ -102,7 +101,6 @@ export async function readTile(job, pg, t, onScan) {
   ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, pg.w, bottom - top);
   const pixels = ctx.getImageData(0, 0, pg.w, bottom - top);
   if (isBlank(pixels)) return [];
-  onScan?.();
   const lines = await ocr.recognize(canvas);
   if (stale()) return [];
   const plan = (list) => list
@@ -188,7 +186,7 @@ export async function loadEngines({ src, tgt, model, pending = null, parallel = 
       // Two taps that still do not allow it: e.g. the frame may not use the API.
       if (e?.name !== 'NotAllowedError' || taps++ >= 2) throw e;
       const answer = await askTap(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
-      if (answer === 'skip') throw new Error("Chrome's language pack was not downloaded, and nothing else can translate here.");
+      if (answer === 'skip') throw new Error("Can't translate here without Chrome's language pack.");
     }
     if (stale()) return null;
   }

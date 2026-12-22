@@ -3,147 +3,132 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lens Translate — on-device page translation</title>
-  <meta name="description" content="Translate any web page in place with on-device OCR and machine translation.">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%236366f1'/><text x='16' y='22' font-size='16' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'>文A</text></svg>">
+  <meta name="theme-color" content="#ffffff">
+  <title>Lens Translate</title>
+  <meta name="description" content="Translate web pages and images in place, on your device.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='black'/><text x='16' y='23' font-size='20' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'>文</text></svg>">
+  <script src="theme.js"></script>
   <link rel="stylesheet" href="overlay.css">
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="app.js"></script>
 </head>
-<body>
+<body class="home">
   <header class="top">
-    <form id="form" class="row main-row" autocomplete="off">
-      <a class="brand" href="./" aria-label="Lens Translate home">
-        <span class="logo">文A</span><span class="brand-text">Lens<b>Translate</b></span>
-      </a>
-      <div class="url-wrap">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm6.9 6h-2.9a15.7 15.7 0 0 0-1.4-3.6A8 8 0 0 1 18.9 8ZM12 4c.8 1.1 1.5 2.5 1.9 4h-3.8c.4-1.5 1.1-2.9 1.9-4ZM4.3 14a8.2 8.2 0 0 1 0-4h3.3a16.5 16.5 0 0 0 0 4H4.3Zm.8 2h2.9c.3 1.3.8 2.5 1.4 3.6A8 8 0 0 1 5.1 16ZM8 8H5.1a8 8 0 0 1 4.3-3.6C8.8 5.5 8.3 6.7 8 8Zm4 12c-.8-1.1-1.5-2.5-1.9-4h3.8c-.4 1.5-1.1 2.9-1.9 4Zm2.3-6H9.7a14.7 14.7 0 0 1 0-4h4.6a14.7 14.7 0 0 1 0 4Zm.3 5.6c.6-1.1 1.1-2.3 1.4-3.6h2.9a8 8 0 0 1-4.3 3.6ZM16.4 14a16.5 16.5 0 0 0 0-4h3.3a8.2 8.2 0 0 1 0 4h-3.3Z"/></svg>
-        <input id="url" type="text" inputmode="url" placeholder="Paste a URL, e.g. www3.nhk.or.jp/news" spellcheck="false" required aria-label="Website URL">
-      </div>
-      <div class="langs">
-        <select id="src" aria-label="Translate from"></select>
-        <button type="button" id="swap" class="icon-btn" aria-label="Swap languages" title="Swap languages">⇄</button>
-        <select id="tgt" aria-label="Translate to"></select>
-      </div>
-      <button id="go" class="primary" type="submit">Translate</button>
-    </form>
-    <div class="row sub-row">
-      <div class="status-wrap">
-        <progress id="progress" max="1" value="0" hidden></progress>
-        <span id="status" class="status" role="status" aria-live="polite">Enter a URL, or drop / paste a screenshot anywhere.</span>
-        <button id="action" type="button" class="action" hidden></button>
-      </div>
-      <div class="tools">
-        <select id="model" aria-label="Translation model" title="Translation model, on-device. PLaMo runs on the graphics card (WebGPU) after a one-time ~500 MB download; where it can't run, Chrome's built-in translator takes over.">
-          <option value="auto">PLaMo 3 Translate</option>
-          <option value="chrome">Chrome built-in</option>
-        </select>
-        <select id="quality" aria-label="OCR quality" title="Capture resolution — higher reads small text better but is slower">
-          <option value="1">1× · fast</option>
-          <option value="2">2× · sharp</option>
-        </select>
-        <label class="ghost-btn" title="Translate an image file">Image…<input id="file" type="file" accept="image/*" hidden></label>
-        <button id="live" class="ghost-btn" type="button" aria-pressed="false" title="Browse the real site inside the app (scroll, click, log in); its text and pictures are translated as you go">Live</button>
-        <select id="scanEvery" aria-label="How often Live mode looks for changes" title="How often Live mode checks for new or changed text and pictures" hidden>
-          <option value="250">Scan 0.25 s</option>
-          <option value="500">Scan 0.5 s</option>
-          <option value="1000" selected>Scan 1 s</option>
-          <option value="2000">Scan 2 s</option>
-          <option value="5000">Scan 5 s</option>
-        </select>
-        <button id="interact" class="ghost-btn" type="button" aria-pressed="false" title="Tap the page to click links, buttons, age checks and log-in forms on the real site">Interact</button>
-        <button id="back" class="ghost-btn" type="button" hidden title="Back to the previous page">← Back</button>
-        <button id="forget" class="ghost-btn" type="button" hidden title="Delete the cookies and logins this device saved for the site">Forget site</button>
-        <label class="switch" title="Hide translations (or click any single block)">
-          <input id="showOriginal" type="checkbox"><span>Original</span>
-        </label>
-      </div>
+    <h1 class="brand"><a href="./">Lens Translate</a></h1>
+    <p id="firstUse">First use downloads ~500&nbsp;MB.</p>
+    <div class="menu">
+      <button type="button" class="cell" popovertarget="settings">Settings</button>
+      <button type="button" class="cell" id="theme">Dark</button>
     </div>
+    <form id="form" autocomplete="off">
+      <input id="url" type="text" inputmode="url" placeholder="URL, or paste an image" spellcheck="false" required aria-label="Website URL">
+      <select id="src" aria-label="Translate from"></select>
+      <button type="button" id="swap" class="cell" aria-label="Swap languages">⇄</button>
+      <select id="tgt" aria-label="Translate to"></select>
+      <button id="go" type="submit">Translate</button>
+    </form>
+    <div class="tools">
+      <label class="cell">Image…<input id="file" type="file" accept="image/*" class="sr"></label>
+      <div class="modes" role="group" aria-label="Mode">
+        <button id="live" class="cell" type="button" aria-pressed="false" title="The real site, translated as you browse." hidden>Live</button>
+        <button id="interact" class="cell" type="button" aria-pressed="false" title="A snapshot. Taps click the real site.">Interact</button>
+        <button id="read" class="cell" type="button" aria-pressed="false" title="A snapshot. Tap text for the original.">Read</button>
+      </div>
+      <span id="modeHint" class="mode-hint"></span>
+      <button id="back" class="cell" type="button" hidden>Back</button>
+      <label class="original"><input id="showOriginal" type="checkbox" class="sr"><span class="cell">Original</span></label>
+    </div>
+    <div class="status-wrap">
+      <span id="status" class="status" role="status" aria-live="polite"></span>
+      <button id="action" type="button" class="cell on" hidden></button>
+    </div>
+    <progress id="progress" max="1" value="0" aria-label="Progress" hidden></progress>
   </header>
 
-  <main id="main">
-    <section id="empty" class="empty">
-      <h1>Read any website in your language.</h1>
-      <p class="lede">The page is rendered to pixels, text is read with OCR — including text baked into images and manga — and every block is translated and painted back in place. OCR and translation run <b>on this device</b>, only for what you're looking at, so it stays light on phones.</p>
-      <ol class="steps">
-        <li><span>1</span><div><b>Render</b><small>Your local Chrome/Edge captures the full page.</small></div></li>
-        <li><span>2</span><div><b>Read</b><small>PaddleOCR finds every line of text, even vertical Japanese.</small></div></li>
-        <li><span>3</span><div><b>Translate</b><small>PLaMo 3 Translate on your graphics card, or Chrome's built-in translator.</small></div></li>
-      </ol>
-      <div class="examples">
-        <span>Try:</span>
-        <button type="button" data-url="https://www3.nhk.or.jp/news/" data-src="ja">NHK News 🇯🇵</button>
-        <button type="button" data-url="https://www.lemonde.fr/" data-src="fr">Le Monde 🇫🇷</button>
-        <button type="button" data-url="https://www.spiegel.de/" data-src="de">Der Spiegel 🇩🇪</button>
-        <button type="button" data-url="https://www.naver.com/" data-src="ko">Naver 🇰🇷</button>
-        <button type="button" data-url="https://es.wikipedia.org/wiki/Wikipedia:Portada" data-src="es">Wikipedia ES 🇪🇸</button>
-        <button type="button" data-url="https://mangadex.org/chapter/dbfa0b97-7254-47c1-877e-84685d2af53b/6" data-src="auto">Manga (MangaDex, IT) 🇮🇹</button>
-      </div>
+  <div id="settings" popover>
+    <label>Model
+      <select id="model">
+        <option value="auto">PLaMo 3</option>
+        <option value="chrome">Chrome</option>
+      </select>
+    </label>
+    <label>Detail
+      <select id="quality">
+        <option value="1">Fast</option>
+        <option value="2">Sharp</option>
+      </select>
+    </label>
+    <label id="scanRow" hidden>Scan every
+      <select id="scanEvery">
+        <option value="250">0.25 s</option>
+        <option value="500">0.5 s</option>
+        <option value="1000" selected>1 s</option>
+        <option value="2000">2 s</option>
+        <option value="5000">5 s</option>
+      </select>
+    </label>
+    <button id="forget" class="cell" type="button" hidden popovertarget="settings" popovertargetaction="hide" title="Deletes its saved cookies and logins">Forget site</button>
+    <p id="engine"></p>
+  </div>
 
-      <section id="install" class="install" aria-labelledby="installTitle">
-        <h2 id="installTitle">Add to bookmarks</h2>
-        <p>For sites the app can't open, such as those that check you are human: open the site yourself, then run this bookmark on it.</p>
-        <div class="bm-row">
-          <a id="bmLink" class="bm-link" href="#" draggable="true">Translate this page</a>
-          <button id="bmCopy" type="button" class="ghost-btn">Copy</button>
-          <span id="bmHint" class="bm-hint" role="status" aria-live="polite"></span>
+  <main id="main">
+    <div id="empty" class="empty">
+      <section>
+        <h2>Try</h2>
+        <div class="examples">
+          <button type="button" data-url="https://www3.nhk.or.jp/news/" data-src="ja">NHK News <span>Japanese</span></button>
+          <button type="button" data-url="https://www.lemonde.fr/" data-src="fr">Le Monde <span>French</span></button>
+          <button type="button" data-url="https://www.spiegel.de/" data-src="de">Der Spiegel <span>German</span></button>
+          <button type="button" data-url="https://www.naver.com/" data-src="ko">Naver <span>Korean</span></button>
+          <button type="button" data-url="https://es.wikipedia.org/wiki/Wikipedia:Portada" data-src="es">Wikipedia <span>Spanish</span></button>
+          <button type="button" data-url="https://mangadex.org/chapter/dbfa0b97-7254-47c1-877e-84685d2af53b/6" data-src="auto">MangaDex <span>Italian</span></button>
         </div>
-        <div id="bmDevices" class="bm-devices">
-          <details data-device="desktop">
-            <summary>Desktop Firefox and Chrome</summary>
-            <ol>
-              <li>Show the bookmarks bar (Ctrl+Shift+B).</li>
-              <li>Drag <b>Translate this page</b> onto it.</li>
-              <li>Open a manga page and click the bookmark. Click it again to turn it off.</li>
-            </ol>
-          </details>
-          <details data-device="android">
-            <summary>Chrome on Android</summary>
-            <ol>
-              <li>Tap <b>Copy</b>.</li>
-              <li>Bookmark any page, then edit that bookmark: name it <b>Translate</b> and paste the copied text as its address.</li>
-              <li>On the manga page, type <b>Translate</b> in the address bar and tap the bookmark suggestion. Opening it from the bookmarks list does not run it on the page.</li>
-            </ol>
-            <p class="bm-note">Firefox for Android may not run bookmarklets.</p>
-          </details>
-          <details data-device="ios">
-            <summary>Safari on iPhone and iPad</summary>
-            <ol>
-              <li>Tap <b>Copy</b>.</li>
-              <li>Bookmark any page, then edit that bookmark's address and paste.</li>
-              <li>On the manga page, open Bookmarks and tap it.</li>
-            </ol>
-          </details>
-        </div>
-        <p class="bm-note">The first use downloads about 550 MB, mostly the translation model. Chrome can share it between sites after one tap; other browsers download it once per site. Images the page won't let us read are fetched through this app's server.</p>
       </section>
-      <p class="credit">Built with PLaMo · <a href="https://plamo.preferredai.jp/info/plamo-community-license-en" target="_blank" rel="noopener noreferrer">PLaMo Community License</a></p>
-    </section>
+      <section id="install" class="install" aria-labelledby="installTitle">
+        <h2 id="installTitle">Bookmark for sites that block this app</h2>
+        <div class="bm-row">
+          <a id="bmLink" class="cell on" href="#" draggable="true">Translate this page</a>
+          <button id="bmCopy" type="button" class="cell">Copy</button>
+          <span id="bmHint" role="status" aria-live="polite"></span>
+        </div>
+        <ol data-device="desktop">
+          <li>Drag it to the bookmarks bar (show it: Ctrl+Shift+B, Mac ⌘⇧B).</li>
+          <li>Click it on the site. Click again to stop.</li>
+        </ol>
+        <ol data-device="android" hidden>
+          <li>Tap <b>Copy</b>, then bookmark any page.</li>
+          <li>Edit the bookmark: name it <b>Translate</b>, paste as its address.</li>
+          <li>On the site, type <b>Translate</b> in the address bar and tap the bookmark.</li>
+        </ol>
+        <ol data-device="ios" hidden>
+          <li>Tap <b>Copy</b>, then bookmark any page.</li>
+          <li>Edit the bookmark: paste as its address.</li>
+          <li>On the site, open Bookmarks and tap it.</li>
+        </ol>
+        <p id="bmFirefox" hidden>Firefox for Android may not run it. Use Chrome.</p>
+      </section>
+      <footer><a href="https://plamo.preferredai.jp/info/plamo-community-license-en" target="_blank" rel="noopener noreferrer">Built with PLaMo</a></footer>
+    </div>
 
     <section id="stage" class="stage" hidden>
-      <div class="page-info">
-        <span id="pageTitle" class="page-title"></span>
-        <a id="pageLink" target="_blank" rel="noopener noreferrer"></a>
-        <span id="engine" class="engine"></span>
-      </div>
       <div id="pages" class="pages"></div>
       <iframe id="liveFrame" class="live-frame" title="Live page" hidden></iframe>
     </section>
   </main>
 
-  <button id="fab" class="fab" type="button" hidden>Show original</button>
+  <button id="fab" class="fab cell" type="button" hidden>Original</button>
   <dialog id="typeDialog" class="type-dialog">
     <form method="dialog">
-      <p class="type-label">Type into the selected field</p>
-      <input type="text" autocomplete="off" spellcheck="false" aria-label="Text to type into the page">
-      <p class="type-note">Typed into the page by the renderer. Nothing you type is stored; the site's cookies stay on this device.</p>
+      <label class="type-label" for="typeText">Text</label>
+      <input id="typeText" type="text" autocomplete="off" spellcheck="false">
+      <p class="type-note">Passes through this app's server. Not stored.</p>
       <menu>
-        <button value="cancel" formnovalidate>Cancel</button>
-        <button value="type">Type</button>
-        <button value="enter" class="primary">Type + Enter</button>
+        <button class="cell" value="cancel" formnovalidate>Cancel</button>
+        <button class="cell" value="type">Type</button>
+        <button class="cell on" value="enter">Type + Enter</button>
       </menu>
     </form>
   </dialog>
-  <div id="drop" class="drop" hidden><div>Drop an image to translate it</div></div>
+  <div id="drop" class="drop" hidden>Drop image</div>
 </body>
 </html>
