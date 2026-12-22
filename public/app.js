@@ -216,6 +216,9 @@ async function fetchManifest(url, picked) {
   if (picked !== 'auto') q.set('lang', picked);
   const r = await fetch(`/api/capture?${q}`);
   const body = await r.json().catch(() => ({}));
+  if (r.status === 504 && !body.error) {
+    throw new Error('The page took too long to render on the server. Try again (it is faster once the server is warm), or screenshot the page and use Image….');
+  }
   if (!r.ok) throw new Error(body.error || `${r.status} ${r.statusText}`);
   return body;
 }
