@@ -25,21 +25,26 @@ export function detectBubbles(img) {
   // must survive the downscale or bubbles leak into the artwork around them.
   // Read the image in stripes to keep memory flat on long webtoon strips.
   const white = new Uint8Array(n).fill(1);
+  // Very wide images (2x desktop screenshots) are pre-shrunk with smoothing first:
+  // a thin dark line averages to grey, which still counts as "not white".
+  const f = Math.min(1, 1400 / W);
+  const cw = Math.max(1, Math.round(W * f));
+  const stripe = Math.max(1, Math.min(H, Math.floor(4_000_000 / W))); // source rows per pass
   const canvas = document.createElement('canvas');
-  canvas.width = W;
-  const stripe = Math.max(1, Math.min(H, Math.floor(4_000_000 / W)));
-  canvas.height = stripe;
+  canvas.width = cw;
+  canvas.height = Math.max(1, Math.round(stripe * f));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   for (let sy = 0; sy < H; sy += stripe) {
     const sh = Math.min(stripe, H - sy);
-    ctx.clearRect(0, 0, W, stripe);
-    ctx.drawImage(img, 0, sy, W, sh, 0, 0, W, sh);
-    const px = ctx.getImageData(0, 0, W, sh).data;
-    for (let y = 0; y < sh; y++) {
-      const gy = Math.min(h - 1, Math.floor((sy + y) * s));
-      for (let x = 0; x < W; x++) {
-        const j = (y * W + x) * 4;
-        if (px[j] * 0.3 + px[j + 1] * 0.59 + px[j + 2] * 0.11 <= 200) white[gy * w + Math.min(w - 1, Math.floor(x * s))] = 0;
+    const ch = Math.max(1, Math.round(sh * f));
+    ctx.clearRect(0, 0, cw, canvas.height);
+    ctx.drawImage(img, 0, sy, W, sh, 0, 0, cw, ch);
+    const px = ctx.getImageData(0, 0, cw, ch).data;
+    for (let y = 0; y < ch; y++) {
+      const gy = Math.min(h - 1, Math.floor((sy + y / f) * s));
+      for (let x = 0; x < cw; x++) {
+        const j = (y * cw + x) * 4;
+        if (px[j] * 0.3 + px[j + 1] * 0.59 + px[j + 2] * 0.11 <= 200) white[gy * w + Math.min(w - 1, Math.floor((x / f) * s))] = 0;
       }
     }
   }

@@ -6,12 +6,13 @@
 // tall = stacked diacritics make line heights vary a lot
 // paddle = PaddleOCR recogniser: 'v6' (PP-OCRv6: Chinese, Japanese, English, Latin
 //          scripts) or a PP-OCRv5 script model; none = Tesseract only
-// paddleNoTiny = the phone-sized PP-OCRv6 recogniser lacks this language
+// paddleNoTiny = the phone-sized PP-OCRv6 recogniser lacks this language (its 6.9k-character
+//                set has no kana and few Traditional Chinese characters)
 export const LANGS = {
   en: { name: 'English', tess: 'eng', nllb: 'eng_Latn', paddle: 'v6' },
   ja: { name: 'Japanese', tess: 'jpn+eng', nllb: 'jpn_Jpan', paddle: 'v6', paddleNoTiny: true, cjk: true, dense: true, script: /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}]/u },
   zh: { name: 'Chinese (Simplified)', tess: 'chi_sim+eng', nllb: 'zho_Hans', paddle: 'v6', cjk: true, dense: true, script: /\p{scx=Han}/u },
-  'zh-Hant': { name: 'Chinese (Traditional)', tess: 'chi_tra+eng', nllb: 'zho_Hant', paddle: 'v6', cjk: true, dense: true, script: /\p{scx=Han}/u },
+  'zh-Hant': { name: 'Chinese (Traditional)', tess: 'chi_tra+eng', nllb: 'zho_Hant', paddle: 'v6', paddleNoTiny: true, cjk: true, dense: true, script: /\p{scx=Han}/u },
   ko: { name: 'Korean', tess: 'kor+eng', nllb: 'kor_Hang', paddle: 'korean', dense: true, script: /\p{scx=Hang}/u },
   es: { name: 'Spanish', tess: 'spa', nllb: 'spa_Latn', paddle: 'v6' },
   fr: { name: 'French', tess: 'fra', nllb: 'fra_Latn', paddle: 'v6' },

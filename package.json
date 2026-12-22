@@ -2,15 +2,17 @@
   "name": "lens-translate",
   "version": "1.0.0",
   "private": true,
-  "description": "Enter a URL and see the page translated in place with on-device OCR and on-device machine translation.",
+  "description": "Translate any web page or manga in place, with OCR and translation running on your device.",
   "type": "module",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "vercel-fonts": "node scripts/fetch-fonts.mjs --force"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "dependencies": {
-    "puppeteer-core": "^24.0.0"
+    "@sparticuz/chromium": "148.0.0",
+    "puppeteer-core": "~24.43.1"
   }
 }

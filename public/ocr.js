@@ -182,11 +182,14 @@ export function extractGroups(data, offsetY, coreTop, coreBottom, lang, { scale 
     }
   }
   segs.sort((a, b) => a.box.y0 - b.box.y0 || a.box.x0 - b.box.x0);
+  if (lang.cjk) markRuby(segs);
 
   const groups = [];
   const byBubble = new Map();
   const columns = [];
+  const owner = new Map(); // seg -> raw group, to attach furigana afterwards
   for (const seg of segs) {
+    if (seg.rubyOf) continue;
     if (seg.bubble) {
       if (!byBubble.has(seg.bubble)) byBubble.set(seg.bubble, []);
       byBubble.get(seg.bubble).push(seg);
@@ -196,15 +199,22 @@ export function extractGroups(data, offsetY, coreTop, coreBottom, lang, { scale 
     let g = groups.find((o) => !o.closed && !o.bubble && continuesGroup(o, seg, lang));
     if (g) g.lines.push(seg);
     else groups.push((g = { lines: [seg] }));
+    owner.set(seg, g);
     // A group can't continue past a line that landed in another group below it.
     for (const o of groups) if (o !== g && !o.closed && !o.bubble && xOverlap(o.lines.at(-1).box, seg.box) > 0) o.closed = true;
   }
   // Vertical CJK text reads in columns from right to left.
   columns.sort((a, b) => b.box.x1 - a.box.x1 || a.box.y0 - b.box.y0);
   for (const seg of columns) {
-    const g = groups.find((o) => o.vertical && !o.closed && continuesColumn(o, seg));
+    let g = groups.find((o) => o.vertical && !o.closed && continuesColumn(o, seg));
     if (g) g.lines.push(seg);
-    else groups.push({ lines: [seg], vertical: true });
+    else groups.push((g = { lines: [seg], vertical: true }));
+    owner.set(seg, g);
+  }
+  // Furigana: erased together with the text they annotate, never translated on their own.
+  for (const seg of segs) {
+    const g = seg.rubyOf && owner.get(seg.rubyOf);
+    if (g) (g.extra ??= []).push(seg.box);
   }
   // On a page with bubbles, text outside them is mostly sound effects and artwork.
   const strictOutside = sparse && !!bubbles?.list.length;
@@ -218,6 +228,29 @@ export function extractGroups(data, offsetY, coreTop, coreBottom, lang, { scale 
  * cluster; overlapping bubbles that merged into one white region give several,
  * and each gets its own part of the shape.
  */
+/**
+ * Furigana (small kana printed beside or above kanji as a reading aid) would be
+ * read as separate lines and translated as gibberish. Mark them so they are only
+ * erased: kana-only, under 2/3 the size of an adjacent line they run along.
+ */
+const KANA_ONLY = /^[\p{scx=Hira}\p{scx=Kana}ー・\s]+$/u;
+function markRuby(segs) {
+  for (const s of segs) {
+    if (!KANA_ONLY.test(s.text)) continue;
+    const host = segs.find((h) => {
+      if (h === s || h.rubyOf || !!h.vertical !== !!s.vertical || s.h > h.h * 0.65) return false;
+      if (s.vertical) {
+        const gap = Math.max(s.box.x0 - h.box.x1, h.box.x0 - s.box.x1);
+        const along = Math.min(s.box.y1, h.box.y1) - Math.max(s.box.y0, h.box.y0);
+        return gap < h.h * 0.5 && along >= (s.box.y1 - s.box.y0) * 0.6;
+      }
+      const gap = h.box.y0 - s.box.y1; // furigana sit above horizontal text
+      return gap > -h.h * 0.3 && gap < h.h * 0.5 && xOverlap(s.box, h.box) >= (s.box.x1 - s.box.x0) * 0.6;
+    });
+    if (host) s.rubyOf = host;
+  }
+}
+
 export function bubbleClusters(segs, bb, lang) {
   // Manga lettered vertically reads column by column, right to left.
   const vertical = segs.filter((s) => s.vertical).length > segs.length / 2;
@@ -363,14 +396,19 @@ function continuesGroup(g, seg, lang) {
   return ratio < maxRatio && gap > -h * 0.5 && gap < h * 0.9 && xOverlap(seg.box, last.box) > 0;
 }
 
-// Next column of vertical text: similar width, just to the left, overlapping in height.
+// Vertical text continues down the same column or into the next column to the left.
 function continuesColumn(g, seg) {
   const last = g.lines.at(-1);
   const w = Math.min(seg.h, last.h);
   const ratio = Math.max(seg.h, last.h) / w;
+  if (ratio >= 1.45) return false;
+  // The same column, broken into pieces by the detector.
+  const below = seg.box.y0 - last.box.y1;
+  if (xOverlap(seg.box, last.box) >= w * 0.5 && below > -w * 0.5 && below < w) return true;
+  // The next column: just to the left, overlapping in height.
   const gap = last.box.x0 - seg.box.x1;
   const yOverlap = Math.min(seg.box.y1, last.box.y1) - Math.max(seg.box.y0, last.box.y0);
-  return ratio < 1.45 && gap > -w * 0.5 && gap < w * 1.2 && yOverlap > 0;
+  return gap > -w * 0.5 && gap < w * 1.2 && yOverlap > 0;
 }
 
 function finalizeGroup(g, lang, sparse, strictOutside) {
@@ -414,7 +452,7 @@ function finalizeGroup(g, lang, sparse, strictOutside) {
   if (caps) text = text.toLocaleLowerCase().replace(/(^|[.!?…]\s*)(\p{L})/gu, (_, a, b) => a + b.toLocaleUpperCase());
   const vertical = g.lines.filter((l) => l.vertical).length > g.lines.length / 2;
   const centered = vertical || !!g.bubble || isCentered(boxes, lineH) || (caps && boxes.length === 1);
-  return { text, lines: boxes, lineH, caps, vertical, align: centered ? 'center' : 'start', bubble: g.bubble ?? null, score: letters * conf };
+  return { text, lines: boxes, extra: g.extra ?? [], lineH, caps, vertical, align: centered ? 'center' : 'start', bubble: g.bubble ?? null, score: letters * conf };
 }
 
 // Speech bubbles and headings: line centres line up while their edges don't.

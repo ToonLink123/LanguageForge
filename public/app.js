@@ -135,7 +135,14 @@ function createPage(p, i, manifest) {
     if (session?.ready && !session.stale()) addPage(session, pg);
     session?.update();
   };
+  // Manga CDNs that send CORS headers are loaded directly (pixels stay readable for OCR).
+  if (p.cors) img.crossOrigin = 'anonymous';
   img.onerror = () => {
+    if (p.fallback && !pg.usedFallback) {
+      pg.usedFallback = true; // e.g. the CDN refused CORS: go through our proxy
+      img.src = p.fallback;
+      return;
+    }
     pg.failed = true;
     frame.classList.add('broken');
     session?.update();
@@ -145,7 +152,8 @@ function createPage(p, i, manifest) {
     if (!pg.failed) return;
     pg.failed = false;
     frame.classList.remove('broken');
-    img.src = `${p.src}${p.src.includes('?') ? '&' : '?'}retry=${Date.now()}`;
+    const src = pg.usedFallback ? p.fallback : p.src;
+    img.src = src.startsWith('data:') ? src : `${src}${src.includes('?') ? '&' : '?'}retry=${Date.now()}`;
   });
   img.src = p.src;
   return pg;
@@ -159,6 +167,7 @@ function showManifest(manifest) {
   if (view?.manifest.local) for (const p of view.manifest.pages) URL.revokeObjectURL(p.src);
   view = { manifest, pages: manifest.pages.map((p, i) => createPage(p, i, manifest)) };
   pagesEl.replaceChildren(...view.pages.map((pg) => pg.frame));
+  pagesEl.classList.toggle('continuous', !!manifest.continuous); // one long page captured in pieces
   empty.hidden = true;
   stage.hidden = false;
   fab.hidden = false;
@@ -248,19 +257,11 @@ function newSession() {
 function addPage(s, pg) {
   if (pg.tiledFor === s.id) return;
   pg.tiledFor = s.id;
-  let cuts;
-  if (s.sparse) {
-    // Comics: find the speech bubbles once, and never cut a tile through one.
-    pg.bubbles ??= detectBubbles(pg.img);
-    const n = Math.ceil(pg.h / Math.round(1400 * pg.k));
-    cuts = bubbleSafeCuts(pg.bubbles, pg.h, Math.ceil(pg.h / n));
-  } else {
-    const n = Math.ceil(pg.h / Math.round(1000 * pg.k));
-    const tileH = Math.ceil(pg.h / n);
-    cuts = [];
-    for (let y = 0; y < pg.h; y += tileH) cuts.push(y);
-    cuts.push(pg.h);
-  }
+  // Speech bubbles are found on every page (web pages hold comics too: webtoons,
+  // manga viewers); tiles are never cut through one.
+  pg.bubbles ??= detectBubbles(pg.img);
+  const n = Math.ceil(pg.h / Math.round((s.sparse ? 1400 : 1000) * pg.k));
+  const cuts = bubbleSafeCuts(pg.bubbles, pg.h, Math.ceil(pg.h / n));
   const pad = Math.round(80 * pg.k);
   for (let i = 0; i < cuts.length - 1; i++) {
     const y = cuts[i];
@@ -348,7 +349,7 @@ async function readTile(s, t) {
   if (s.stale()) return [];
   // A line belongs to the tile whose core [y, y + h) holds its centre; the padding
   // only makes sure lines crossing a tile edge are read whole.
-  let groups = extractGroups(data, top, t.y, t.y + t.h, LANGS[s.src], { scale: up, sparse: s.sparse, bubbles: s.sparse ? pg.bubbles : null });
+  let groups = extractGroups(data, top, t.y, t.y + t.h, LANGS[s.src], { scale: up, sparse: s.sparse, bubbles: pg.bubbles });
   if (s.sparse) groups = await rereadBubbles(s, t, groups);
   if (s.stale()) return [];
   groups.sort((a, b) => a.lines[0].y0 - b.lines[0].y0 || a.lines[0].x0 - b.lines[0].x0);
@@ -377,9 +378,10 @@ async function rereadBubbles(s, t, groups) {
 }
 
 // Small MT models sometimes loop ("R//////…"): collapse runs and cap the length.
-function cleanOutput(out, src) {
+function cleanOutput(out, src, lang) {
   let t = out.replace(/(.)\1{3,}/gu, '$1$1$1').replace(/(\b\S+\b)( \1\b){2,}/giu, '$1').trim();
-  const max = Math.max(40, src.length * 4);
+  // English runs 3-5x longer than Chinese/Japanese in characters.
+  const max = Math.max(60, src.length * (lang?.dense ? 10 : 4));
   if (t.length > max) t = `${t.slice(0, max).replace(/\s+\S*$/, '')}…`;
   return t;
 }
@@ -390,7 +392,7 @@ async function translateTile(s, t, items) {
       let out = s.memo.get(it.text);
       if (out === undefined) {
         const already = s.detect && it.text.length >= 20 && fromLangTag(await s.detect(it.text).catch(() => null)) === s.tgt;
-        out = already ? '' : cleanOutput(String((await s.translator.translate(it.text)) ?? ''), it.text);
+        out = already ? '' : cleanOutput(String((await s.translator.translate(it.text)) ?? ''), it.text, LANGS[s.src]);
         s.memo.set(it.text, out);
       }
       if (s.stale()) return;

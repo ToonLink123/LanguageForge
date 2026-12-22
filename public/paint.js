@@ -78,8 +78,10 @@ export function addGroup(overlay, group, colors, k, rtl) {
   el.className = 'tgroup pending';
   el.style.setProperty('--bg-c', `rgb(${colors.bg.join(',')})`);
   el.style.setProperty('--fg-c', `rgb(${colors.fg.join(',')})`);
-  const masks = group.lines.map((b) => ({ x: b.x0 - m, y: b.y0 - m, w: b.x1 - b.x0 + 2 * m, h: b.y1 - b.y0 + 2 * m }));
-  for (const s of masks) {
+  const toSlot = (b) => ({ x: b.x0 - m, y: b.y0 - m, w: b.x1 - b.x0 + 2 * m, h: b.y1 - b.y0 + 2 * m });
+  const masks = group.lines.map(toSlot);
+  const allMasks = masks.concat((group.extra ?? []).map(toSlot)); // + furigana: erased, not lettered
+  for (const s of allMasks) {
     const mask = document.createElement('div');
     mask.className = 'mask';
     mask.title = group.text;
@@ -98,8 +100,8 @@ export function addGroup(overlay, group, colors, k, rtl) {
     centerRows = true;
   } else if (group.vertical) {
     // Vertical CJK columns: letter the translation horizontally across the block.
-    const x0 = Math.min(...masks.map((s) => s.x)), y0 = Math.min(...masks.map((s) => s.y));
-    const x1 = Math.max(...masks.map((s) => s.x + s.w)), y1 = Math.max(...masks.map((s) => s.y + s.h));
+    const x0 = Math.min(...allMasks.map((s) => s.x)), y0 = Math.min(...allMasks.map((s) => s.y));
+    const x1 = Math.max(...allMasks.map((s) => s.x + s.w)), y1 = Math.max(...allMasks.map((s) => s.y + s.h));
     const pitch = group.lineH * 1.25;
     slots = [];
     for (let y = y0; y + pitch <= y1 + 0.01; y += pitch) slots.push({ x: x0, y, w: x1 - x0, h: pitch, tw: x1 - x0 - 2 * m });

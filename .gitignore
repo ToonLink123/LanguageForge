@@ -1,5 +1,7 @@
 node_modules/
 .empryo/
+.vercel/
+fonts/
 *.log
 .env
 .DS_Store

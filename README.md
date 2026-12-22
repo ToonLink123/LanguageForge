@@ -11,7 +11,7 @@ npm install
 npm start          # http://localhost:5050
 ```
 
-Requires Node 18+ and an installed Chrome, Edge or Chromium (found automatically; override with `CHROME_PATH`).
+Requires Node 20+ and an installed Chrome, Edge or Chromium (found automatically; override with `CHROME_PATH`).
 Best in **Chrome 138+**, which has the built-in on-device Translator API. Elsewhere it downloads an open model once and caches it: Opus-MT (~110 MB per language pair) or NLLB-200 (~900 MB, better quality, any pair). Pick one in the model menu.
 
 ## How it works
@@ -37,6 +37,14 @@ You can also **drop, paste or pick an image** (screenshots, manga, menus) instea
 - For the full feature set, serve it over **HTTPS** (e.g. `cloudflared tunnel --url http://localhost:5050`). Over plain `http://` on a LAN, model files are cached in IndexedDB instead of Cache Storage and WASM runs single-threaded.
 - Sites that block every automated browser: take a screenshot on the phone and use **Image…**.
 
+## Deploy to Vercel
+
+Import the repo in Vercel (or run `npx vercel deploy`). No settings needed: `vercel.json` serves `public/` as the site and turns `api/capture.js` and `api/img.js` into functions. They share `lib/core.js` with the local server.
+
+- Pages are rendered by `@sparticuz/chromium`, a Chromium build for serverless functions. The build step (`scripts/fetch-fonts.mjs`) bundles Noto fonts for Chinese, Japanese, Korean, Thai, Arabic and Hindi, which that Chromium lacks.
+- Screenshots come back inline in the API response, so nothing is stored between requests. MangaDex pages load straight from MangaDex's image servers (they allow it), with `/api/img` as a fallback.
+- Vercel limits each response to 4.5 MB and each capture to 60 s, so very long webtoon episodes are cut shorter online (about 20,000 px) than locally (30,000 px).
+
 ## Options (environment variables)
 
 | Variable | Default | Meaning |
@@ -44,8 +52,9 @@ You can also **drop, paste or pick an image** (screenshots, manga, menus) instea
 | `PORT` | `5050` | HTTP port |
 | `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` to use it from your phone on the same network) |
 | `CHROME_PATH` | auto | Browser used for rendering |
-| `MAX_PAGE_HEIGHT` | `8000` | Pages taller than this (CSS px) are cut |
+| `MAX_PAGE_HEIGHT` | `30000` | Pages taller than this (CSS px) are cut; long pages are captured in 4000 px pieces |
 | `MAX_CONCURRENT` | `2` | Parallel page captures |
+| `MAX_RESPONSE_BYTES` | 80 MB local, 3 MB on Vercel | Image bytes per capture before a long page is cut |
 | `ALLOW_PRIVATE` | off | `1` allows capturing localhost/LAN addresses (blocked by default to prevent SSRF) |
 | `KEEP_OVERLAYS` | off | `1` keeps cookie banners and modals (by default they're accepted or removed before capture) |
 

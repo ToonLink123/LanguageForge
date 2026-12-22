@@ -119,6 +119,8 @@ progress:indeterminate { background: linear-gradient(90deg, var(--panel-2) 0 30%
 .page-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .page-info a { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pages { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.pages.continuous { gap: 0; }
+.pages.continuous .frame { border-radius: 0; box-shadow: 0 0 0 1px var(--line); }
 .frame {
   position: relative; overflow: hidden; border-radius: 10px; background: #1a1d29; flex: none; max-width: 100%;
   box-shadow: 0 0 0 1px var(--line), 0 30px 60px -30px rgba(0, 0, 0, .7);

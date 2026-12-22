@@ -6,6 +6,7 @@ import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/o
 
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+ort.env.logLevel = 'error';
 
 const HF = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${file}`;
 const REC_H = 48;
@@ -110,7 +111,7 @@ function parseDict(yml) {
 }
 
 async function load(detRepo, recRepo, id) {
-  const options = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+  const options = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', logSeverityLevel: 3 };
   const text = async (url) => new TextDecoder().decode(await download(url, id));
   if (det?.repo !== detRepo) {
     const [model, yml] = await Promise.all([download(HF(detRepo, 'inference.onnx'), id), text(HF(detRepo, 'inference.yml'))]);
