@@ -42,7 +42,7 @@ You can also **drop, paste or pick an image** (screenshots, manga, menus) instea
 Import the repo in Vercel (or run `npx vercel deploy`). No settings needed: `vercel.json` serves `public/` as the site and turns `api/capture.js` and `api/img.js` into functions. They share `lib/core.js` with the local server.
 
 - Pages are rendered by `@sparticuz/chromium`, a Chromium build for serverless functions. The build step (`scripts/fetch-fonts.mjs`) bundles Noto fonts for Chinese, Japanese, Korean, Thai, Arabic and Hindi, which that Chromium lacks.
-- Screenshots come back inline in the API response, so nothing is stored between requests. MangaDex pages load straight from MangaDex's image servers (they allow it), with `/api/img` as a fallback.
+- Screenshots come back inline in the API response, so nothing is stored between requests. MangaDex page images pass through `/api/img` (same-origin, so the browser can read their pixels).
 - Vercel limits each response to 4.5 MB and each capture to 60 s, so very long webtoon episodes are cut shorter online (about 20,000 px) than locally (30,000 px).
 
 ## Options (environment variables)

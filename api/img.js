@@ -1,5 +1,5 @@
-// Vercel function: GET /api/img?u= — MangaDex page images for browsers whose
-// direct (CORS) load failed. Only MangaDex image hosts are allowed.
+// Vercel function: GET /api/img?u= — MangaDex page images, served same-origin so
+// the browser may read their pixels. Only MangaDex image hosts are allowed.
 import { BASE_HEADERS, errorResponse, proxyImage } from '../lib/core.js';
 
 export default async function handler(req, res) {
