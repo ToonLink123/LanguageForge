@@ -71,23 +71,12 @@ const place = (node, s) => {
   node.style.height = `${s.h}px`;
 };
 
-/** Adds the (pending) masks for one text block; returns the handle `paintGroup` fills in. */
-export function addGroup(overlay, group, colors, k, rtl) {
+/** What to erase and where to letter a text block, as plain data (no page needed). */
+export function planGroup(group, colors, k, rtl) {
   const m = Math.round(2 * k);
-  const el = document.createElement('div');
-  el.className = 'tgroup pending';
-  el.style.setProperty('--bg-c', `rgb(${colors.bg.join(',')})`);
-  el.style.setProperty('--fg-c', `rgb(${colors.fg.join(',')})`);
   const toSlot = (b) => ({ x: b.x0 - m, y: b.y0 - m, w: b.x1 - b.x0 + 2 * m, h: b.y1 - b.y0 + 2 * m });
   const masks = group.lines.map(toSlot);
   const allMasks = masks.concat((group.extra ?? []).map(toSlot)); // + furigana: erased, not lettered
-  for (const s of allMasks) {
-    const mask = document.createElement('div');
-    mask.className = 'mask';
-    mask.title = group.text;
-    place(mask, s);
-    el.append(mask);
-  }
   // Centred blocks (speech bubbles, headings) may use the block's full width on
   // every line: the space beside a short line is the bubble's empty interior.
   let slots = masks.map((s) => ({ ...s, tw: s.w - 2 * m }));
@@ -113,10 +102,9 @@ export function addGroup(overlay, group, colors, k, rtl) {
     const w = Math.max(...slots.map((s) => s.x + s.w)) - x0;
     slots = slots.map((s) => ({ ...s, x: x0, w, tw: w - 2 * m }));
   }
-  overlay.append(el);
   return {
-    el, slots, m, rtl,
-    text: group.text, caps: group.caps, align: group.align, bg: colors.bg,
+    masks: allMasks, slots, m, rtl,
+    text: group.text, caps: group.caps, align: group.align, bg: colors.bg, fg: colors.fg,
     bubble: rows.length ? group.bubble : null,
     centerRows,
     // One size for the whole block, never taller than its smallest line.
@@ -124,6 +112,26 @@ export function addGroup(overlay, group, colors, k, rtl) {
     minF: 4 * k,
   };
 }
+
+/** Adds the (pending) masks of a planned block to `overlay`; sets `plan.el` for `paintGroup`. */
+export function mountGroup(overlay, plan) {
+  const el = document.createElement('div');
+  el.className = 'tgroup pending';
+  el.style.setProperty('--bg-c', `rgb(${plan.bg.join(',')})`);
+  el.style.setProperty('--fg-c', `rgb(${plan.fg.join(',')})`);
+  for (const s of plan.masks) {
+    const mask = document.createElement('div');
+    mask.className = 'mask';
+    mask.title = plan.text;
+    place(mask, s);
+    el.append(mask);
+  }
+  overlay.append(el);
+  plan.el = el;
+  return plan;
+}
+
+export const addGroup = (overlay, group, colors, k, rtl) => mountGroup(overlay, planGroup(group, colors, k, rtl));
 
 const measureCtx = document.createElement('canvas').getContext('2d');
 let segmenter = null;
@@ -195,38 +203,52 @@ function flowCentered(text, slots, maxF, minF, lang) {
   return best ?? { ...flowText(text, slots, maxF, minF, lang), slots };
 }
 
-export function paintGroup(item, text, lang) {
+/**
+ * Letters a translation into a planned block: the lines to draw (position, font
+ * size, text) and the bubble shape to erase. Plain data, so a hidden frame can
+ * compute it and another page can paint it.
+ */
+export function layoutGroup(item, text, lang) {
   if (item.caps) text = text.toLocaleUpperCase(lang);
   let slots = item.slots;
   let laid;
-  if (item.bubble) {
-    const mask = bubbleMask(item.bubble, item.bg);
-    mask.className = 'bmask';
-    mask.title = item.text;
-    item.el.append(mask);
-    laid = flowCentered(text, slots, item.maxF, item.minF, lang);
-    slots = laid.slots;
-  } else if (item.centerRows) {
+  if (item.bubble || item.centerRows) {
     laid = flowCentered(text, slots, item.maxF, item.minF, lang);
     slots = laid.slots;
   } else {
     laid = flowText(text, slots, item.maxF, item.minF, lang);
   }
-  const { lines, f } = laid;
-  lines.forEach((line, i) => {
-    if (!line) return;
-    const s = slots[i];
+  const lines = [];
+  laid.lines.forEach((line, i) => {
+    if (line) lines.push({ x: slots[i].x, y: slots[i].y, w: slots[i].w, h: slots[i].h, fs: laid.f, text: line });
+  });
+  const bb = item.bubble;
+  return {
+    lines, pad: item.m, center: item.align === 'center', rtl: !!item.rtl, bg: item.bg, fg: item.fg,
+    bubble: bb ? { x0: bb.x0, y0: bb.y0, x1: bb.x1, y1: bb.y1, bw: bb.bw, bh: bb.bh, cells: bb.cells } : null,
+  };
+}
+
+export function paintGroup(item, text, lang) {
+  const laid = layoutGroup(item, text, lang);
+  if (item.bubble) {
+    const mask = bubbleMask(item.bubble, item.bg);
+    mask.className = 'bmask';
+    mask.title = item.text;
+    item.el.append(mask);
+  }
+  for (const line of laid.lines) {
     const d = document.createElement('div');
     d.className = 'tline';
-    place(d, s);
-    d.style.fontSize = `${f}px`;
-    d.style.lineHeight = `${s.h}px`;
+    place(d, line);
+    d.style.fontSize = `${line.fs}px`;
+    d.style.lineHeight = `${line.h}px`;
     d.style.padding = `0 ${item.m}px`;
     if (item.align === 'center') d.style.textAlign = 'center';
     if (item.rtl) d.dir = 'rtl';
-    d.textContent = line;
+    d.textContent = line.text;
     d.title = item.text;
     item.el.append(d);
-  });
+  }
   item.el.classList.remove('pending');
 }

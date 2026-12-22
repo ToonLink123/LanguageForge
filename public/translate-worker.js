@@ -2,6 +2,21 @@
 // browser via Transformers.js. Model files are downloaded once and then cached
 // by the browser (Cache Storage).
 import { env, pipeline } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3';
+import { MT_CACHE, acceptCachePort, openModelCache } from './modelcache.js';
+
+const keyOf = (k) => (typeof k === 'string' ? k : k.url);
+
+// In a frame embedded by another site the app's own caches arrive over a port (see
+// modelcache.js): Transformers.js then reads and writes them through customCache.
+function useSharedCache(port) {
+  acceptCachePort(port);
+  env.useBrowserCache = false;
+  env.useCustomCache = true;
+  env.customCache = {
+    async match(key) { return (await openModelCache(MT_CACHE)).match(keyOf(key)); },
+    async put(key, response) { return (await openModelCache(MT_CACHE)).put(keyOf(key), response); },
+  };
+}
 
 // Cache Storage only exists on https/localhost. When the app is opened over plain
 // http (e.g. a phone on the LAN), keep model files in IndexedDB instead so the
@@ -22,7 +37,6 @@ if (!self.caches) {
       t.onerror = () => reject(t.error);
     });
   };
-  const keyOf = (k) => (typeof k === 'string' ? k : k.url);
   env.useBrowserCache = false;
   env.useCustomCache = true;
   env.customCache = {
@@ -64,7 +78,9 @@ async function handle(data) {
     if (data.type === 'load') return self.postMessage({ id, result: true });
     let text = data.text;
     for (let i = 0; i < steps.length; i++) {
-      const [out] = await run[i](text, { ...steps[i].opts, max_new_tokens: 400 });
+      // A looping model ("R//////…") would run to the cap: a short text never needs 400 tokens
+      // (pipeline.js cleanOutput already cuts anything beyond ~10 characters per source character).
+      const [out] = await run[i](text, { ...steps[i].opts, max_new_tokens: Math.min(400, Math.max(32, text.length * 5)) });
       text = out?.translation_text ?? '';
     }
     self.postMessage({ id, result: text });
@@ -75,5 +91,6 @@ async function handle(data) {
 
 // ONNX sessions are not re-entrant: process one request at a time.
 self.onmessage = ({ data }) => {
+  if (data.type === 'cache-port') return useSharedCache(data.port);
   queue = queue.then(() => handle(data));
 };

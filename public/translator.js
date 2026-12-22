@@ -2,6 +2,7 @@
 // otherwise runs Opus-MT (~110 MB per language pair) or, for pairs Opus-MT
 // doesn't cover, NLLB-200 (~900 MB) in a Web Worker via Transformers.js.
 import { LANGS } from './languages.js';
+import { bridgeCaches } from './modelcache.js';
 
 const cache = new Map();
 const pending = new Map();
@@ -115,7 +116,7 @@ async function createLocal(src, tgt, onProgress, preferNllb = false) {
     let loaded = 0;
     let total = 0;
     for (const [l, t] of files.values()) { loaded += l; total += t; }
-    onProgress?.({ label: `Downloading ${plan.name} model (one-time, ${plan.size})`, progress: loaded / total });
+    onProgress?.({ label: `Downloading ${plan.name} model (one-time, ${plan.size})`, progress: loaded / total, loaded, total });
   });
   return {
     name: `${plan.name} (Transformers.js)`,
@@ -134,6 +135,7 @@ function call(msg, onProgress) {
 
 function spawnWorker() {
   const w = new Worker(new URL('./translate-worker.js', import.meta.url), { type: 'module' });
+  bridgeCaches(w); // models shared across sites, when the browser allows it
   w.onmessage = ({ data }) => {
     const p = pending.get(data.id);
     if (!p) return;

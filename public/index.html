@@ -80,6 +80,44 @@
         <button type="button" data-url="https://es.wikipedia.org/wiki/Wikipedia:Portada" data-src="es">Wikipedia ES 🇪🇸</button>
         <button type="button" data-url="https://mangadex.org/chapter/fc41ff35-3465-4d38-b77c-6e69a3518244/2" data-src="auto">Manga (MangaDex, VI) 🇻🇳</button>
       </div>
+
+      <section id="install" class="install" aria-labelledby="installTitle">
+        <h2 id="installTitle">Add to bookmarks</h2>
+        <p>For sites the app can't open, such as those that check you are human: open the site yourself, then run this bookmark on it.</p>
+        <div class="bm-row">
+          <a id="bmLink" class="bm-link" href="#" draggable="true">Translate this page</a>
+          <button id="bmCopy" type="button" class="ghost-btn">Copy</button>
+          <span id="bmHint" class="bm-hint" role="status" aria-live="polite"></span>
+        </div>
+        <div id="bmDevices" class="bm-devices">
+          <details data-device="desktop">
+            <summary>Desktop Firefox and Chrome</summary>
+            <ol>
+              <li>Show the bookmarks bar (Ctrl+Shift+B).</li>
+              <li>Drag <b>Translate this page</b> onto it.</li>
+              <li>Open a manga page and click the bookmark. Click it again to turn it off.</li>
+            </ol>
+          </details>
+          <details data-device="android">
+            <summary>Chrome on Android</summary>
+            <ol>
+              <li>Tap <b>Copy</b>.</li>
+              <li>Bookmark any page, then edit that bookmark: name it <b>Translate</b> and paste the copied text as its address.</li>
+              <li>On the manga page, type <b>Translate</b> in the address bar and tap the bookmark suggestion. Opening it from the bookmarks list does not run it on the page.</li>
+            </ol>
+            <p class="bm-note">Firefox for Android may not run bookmarklets.</p>
+          </details>
+          <details data-device="ios">
+            <summary>Safari on iPhone and iPad</summary>
+            <ol>
+              <li>Tap <b>Copy</b>.</li>
+              <li>Bookmark any page, then edit that bookmark's address and paste.</li>
+              <li>On the manga page, open Bookmarks and tap it.</li>
+            </ol>
+          </details>
+        </div>
+        <p class="bm-note">The first use downloads about 130 MB. Chrome can share it between sites after one tap; other browsers download it once per site. Images the page won't let us read are fetched through this app's server.</p>
+      </section>
     </section>
 
     <section id="stage" class="stage" hidden>

@@ -36,6 +36,7 @@ You can also **drop, paste or pick an image** (screenshots, manga, menus) instea
 - It works through a rewriting proxy (`lib/proxy.js`): pages are served from `/p/<scheme>/<host>/<path>` with their links, images, scripts and styles rewritten to go through it, plus a small runtime (`public/proxy-rt.js`) for addresses built by scripts. That keeps the page on the app's origin, which is what lets the app read its images for OCR.
 - **Not available on Vercel**: Vercel's fair-use guidelines list proxies as never allowed, so the deployed site shows Interact mode instead. Run it with `npm start` (phone on the same Wi-Fi: `HOST=0.0.0.0 npm start`), or host it somewhere that permits proxies.
 - Works best on server-rendered sites (tested: Shonen Jump+, Naver Webtoon). Single-page apps that route by the address bar (MangaDex, LINE Webtoon's mobile viewer) may not load: read those with the normal mode.
+- Sites that check you are human (Cloudflare "Just a moment…" and similar) can't be passed through the proxy, since the check only works on the site itself. The app says so and offers two ways on: open the site yourself and run the bookmarklet there, or screenshot the page and use **Image…**.
 - Built to stay responsive on phones, since the site and the translator share one main thread: speech-bubble detection runs in a worker, translation layers are positioned once in page coordinates (they scroll with the page, no per-frame script), their text fitting is contained to the layer, and the scan animations run on the compositor.
 - Ads, trackers and social widgets (Google ads/analytics, Amazon, Criteo, Taboola, Facebook/Twitter widgets, …) are answered with an empty response by the proxy, which makes ad-heavy manga sites load and scroll much faster. `LIVE_BLOCK=0 npm start` turns this off.
 - Pages shown in Live mode run on the app's origin, so only open sites you trust there.
@@ -47,6 +48,14 @@ Where Live mode isn't available (Vercel), Interact is the default instead. Tap t
 - The server keeps nothing between requests. This tab remembers the site's cookies (in `localStorage`, per site) and the steps taken on the current page, and sends them with each capture, where they're replayed on a fresh, private browser profile. Logins and age-check answers therefore stick, including in normal reading mode.
 - What you type passes through the renderer (your server or your Vercel deployment) to reach the site, like any proxy. Typed text is never stored; the site's session cookies are stored on your device only.
 - Each tap is a full re-render, so allow a few seconds per step (more on Vercel). CAPTCHAs, two-factor prompts and sites that block datacenter browsers may still refuse; screenshot those yourself and use **Image…**.
+
+## Bookmarklet (any site, including ones that check you are human)
+
+The landing page has an **Add to bookmarks** section with a link to drag to the bookmarks bar (or **Copy** it to paste into a bookmark's address). Open the manga site in your own browser, pass any check, then click the bookmark: the page is translated in place, and clicking it again turns it off. The bookmark is only a loader; the script is fetched from the app each time, so updates need no reinstall.
+
+- Images are read in the page first. An image the browser won't let the script read goes to `/api/img` on the app's server as a last resort, which fetches that one address (no cookies, no Referer) and returns it. Only the image address is sent; only raster images come back (20 MB each locally, about 4.4 MB on Vercel); private addresses are refused. `IMG_FALLBACK=0` turns this off, and such images are then reported as unreadable.
+- Limits: the models (about 130 MB) download on first use. Chrome can share them between sites after one tap; other browsers download them once per site. Sites whose security policy forbids loading the script, and Firefox for Android (which may not run bookmarklets), need a screenshot and **Image…** instead. Images behind a bot check that the server can't pass are unreadable too.
+- Moving the app to another host: change `APP_ORIGIN` in `public/bookmarklet-link.js`. Bookmarks already saved keep the old address and must be added again. The link shown in the app uses the page's own address when it is a public https one, otherwise `APP_ORIGIN`.
 
 ## Phones
 
@@ -75,6 +84,7 @@ Import the repo in Vercel (or run `npx vercel deploy`). No settings needed: `ver
 | `MAX_CONCURRENT` | `2` | Parallel page captures |
 | `MAX_RESPONSE_BYTES` | 80 MB local, 3 MB on Vercel | Image bytes per capture before a long page is cut |
 | `ALLOW_PRIVATE` | off | `1` allows capturing localhost/LAN addresses (blocked by default to prevent SSRF) |
+| `IMG_FALLBACK` | on | `0` stops `/api/img` fetching images from sites other than MangaDex for the bookmarklet |
 | `KEEP_OVERLAYS` | off | `1` keeps cookie banners and modals (by default they're accepted or removed before capture) |
 
 ## Limits

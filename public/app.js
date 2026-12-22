@@ -1,8 +1,9 @@
 import { LANGS, fromLangTag } from './languages.js';
-import { getDetector, getTranslator } from './translator.js';
-import { bubbleGroups, extractGroups, getOcr, releaseOcr, setOcrLogger } from './ocr.js';
-import { addGroup, isBlank, paintGroup, sampleColors } from './paint.js';
-import { bubbleContains, bubbleCrop, bubbleSafeCuts, detectBubbles } from './bubbles.js';
+import { getTranslator } from './translator.js';
+import { releaseOcr, setOcrLogger } from './ocr.js';
+import { mountGroup, paintGroup } from './paint.js';
+import { LOW_END, findBubbles, loadEngines, planTiles, readTile as readPageTile, translateText } from './pipeline.js';
+import { APP_ORIGIN, bookmarkletHref } from './bookmarklet-link.js';
 import { browse, forgetSite, loadCookies, saveCookies, siteName } from './session.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,11 +14,6 @@ const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('dr
 const pageTitle = $('pageTitle'), pageLink = $('pageLink');
 const interactBtn = $('interact'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
 const liveBtn = $('live'), scanSel = $('scanEvery'), liveFrame = $('liveFrame');
-
-// Phones and low-memory devices get a lighter setup: smaller look-ahead, no
-// 900 MB model, and the OCR engine is unloaded as soon as a page is finished.
-const IS_PHONE = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
-const LOW_END = IS_PHONE || (navigator.deviceMemory ?? 8) <= 4;
 
 // ---------- preferences ----------
 const PREFS_KEY = 'lens-translate';
@@ -47,6 +43,107 @@ qualSel.addEventListener('change', savePrefs);
 
 // MangaDex chapters (as lib/core.js accepts them, scheme optional) always use the direct image feed.
 const MANGADEX_URL = /^(?:https?:\/\/)?(?:www\.)?mangadex\.org\/chapter\/[0-9a-f-]{36}(?:\/\d+)?/i;
+
+// Some sites put a bot check in front of the page that only the visitor's own browser can pass.
+// The panel explains the two ways on; it goes away when another address or image is opened.
+const install = $('install'), installHome = install?.parentNode;
+let botPanel = null;
+
+function showBotCheck(url) {
+  hideBotCheck();
+  const el = document.createElement('section');
+  el.className = 'botcheck';
+  el.setAttribute('role', 'alert');
+  const h = document.createElement('h2');
+  h.textContent = 'This site checks that you are human';
+  const p = document.createElement('p');
+  p.textContent = "That check only works on the site itself, so this app can't pass it. Two ways on:";
+  const ol = document.createElement('ol');
+  const one = document.createElement('li'), two = document.createElement('li');
+  let href = '';
+  try { href = /^https?:\/\//i.test(url) ? new URL(url).href : new URL(`https://${url}`).href; } catch {}
+  if (href) {
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = 'Open the site';
+    one.append(a, ', pass the check, then run the bookmark on it. ');
+  } else one.append('Open the site, pass the check, then run the bookmark on it. ');
+  const steps = document.createElement('button');
+  steps.type = 'button';
+  steps.className = 'ghost-btn';
+  steps.textContent = 'Show install steps';
+  steps.addEventListener('click', () => {
+    if (!install) return;
+    el.append(install);
+    install.hidden = false;
+    install.querySelector('summary')?.focus();
+    steps.hidden = true;
+  });
+  one.append(steps);
+  two.append('Take a screenshot and paste it here, or use the ');
+  const b = document.createElement('b');
+  b.textContent = 'Image…';
+  two.append(b, ' button.');
+  ol.append(one, two);
+  el.append(h, p, ol);
+  $('main').prepend(el);
+  botPanel = el;
+  el.style.scrollMarginTop = `${(document.querySelector('header')?.offsetHeight ?? 0) + 8}px`; // below the sticky header
+  el.scrollIntoView({ block: 'start' }); // Live had scrolled down to the frame
+  setStatus('Blocked by a bot check.', false, true);
+}
+
+function hideBotCheck() {
+  if (!botPanel) return;
+  if (install && install.parentNode === botPanel) installHome.append(install);
+  botPanel.remove();
+  botPanel = null;
+}
+
+// ---------- "Add to bookmarks" ----------
+// Other sites and phones can't reach localhost, so only a public https address is used as the origin.
+const publicOrigin = () => {
+  const h = location.hostname;
+  const ok = location.protocol === 'https:' && h.includes('.') && !/^[\d.]+$/.test(h) && !/\.(local|localhost|internal|lan)$/i.test(h);
+  return ok ? location.origin : APP_ORIGIN;
+};
+if (install) {
+  const href = bookmarkletHref(publicOrigin());
+  const link = $('bmLink'), copyBtn = $('bmCopy'), hint = $('bmHint');
+  link.href = href;
+  const say = (t) => { hint.textContent = t; };
+  link.addEventListener('click', (e) => { // inside the app it would only run on this page
+    e.preventDefault();
+    say('Drag this link to your bookmarks bar, or tap Copy. Click it on the manga page, not here.');
+  });
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(href);
+    } catch {
+      const t = document.createElement('textarea');
+      t.value = href;
+      t.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(t);
+      t.select();
+      const ok = document.execCommand?.('copy');
+      t.remove();
+      if (!ok) return say("Couldn't copy. Drag the link instead.");
+    }
+    say('Copied.');
+    copyBtn.textContent = 'Copied';
+    setTimeout(() => { copyBtn.textContent = 'Copy'; say(''); }, 2500);
+  });
+  // The visitor's own device first and open.
+  const ua = navigator.userAgent;
+  const device = /Android/i.test(ua) ? 'android' : /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : 'desktop';
+  const mine = install.querySelector(`details[data-device="${device}"]`);
+  if (mine) {
+    mine.open = true;
+    mine.parentNode.prepend(mine);
+  }
+}
 
 // Changing a language re-translates what's on screen without capturing the page again.
 const retranslate = () => {
@@ -367,7 +464,7 @@ async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
     if (r.status === 504 && !res.error) {
       throw new Error('The page took too long to render on the server. Try again (it is faster once the server is warm), or screenshot the page and use Image….');
     }
-    if (!r.ok) throw new Error(res.error || `${r.status} ${r.statusText}`);
+    if (!r.ok) throw Object.assign(new Error(res.error || `${r.status} ${r.statusText}`), { code: res.code });
     return res;
   } finally {
     capturing = false;
@@ -380,8 +477,6 @@ async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
 // user actually looks at.
 const sentinelTile = new WeakMap();
 const memos = new Map();
-const canvas = document.createElement('canvas');
-const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
 function newSession() {
   session?.dispose();
@@ -409,45 +504,6 @@ function newSession() {
 }
 
 // ---------- speech bubbles, found in a worker ----------
-let bubbleWorker = null;
-let bubbleWorkerBroken = false;
-let bubbleSeq = 0;
-const bubbleJobs = new Map();
-
-function getBubbleWorker() {
-  if (bubbleWorker) return bubbleWorker;
-  bubbleWorker = new Worker(new URL('./bubble-worker.js', import.meta.url), { type: 'module' });
-  bubbleWorker.onmessage = ({ data }) => {
-    const job = bubbleJobs.get(data.id);
-    bubbleJobs.delete(data.id);
-    if (data.error) job?.reject(new Error(data.error));
-    else job?.resolve(data.result);
-  };
-  bubbleWorker.onerror = (e) => {
-    bubbleWorkerBroken = true; // e.g. no module workers: detect on the main thread from now on
-    for (const job of bubbleJobs.values()) job.reject(new Error(e.message || 'Bubble worker failed'));
-    bubbleJobs.clear();
-    bubbleWorker = null;
-  };
-  return bubbleWorker;
-}
-
-/** Speech bubbles of a page image ({ s, w, h, map, list }), or null. */
-async function findBubbles(img) {
-  if (!bubbleWorkerBroken) {
-    try {
-      const bitmap = await createImageBitmap(img);
-      const id = ++bubbleSeq;
-      return await new Promise((resolve, reject) => {
-        bubbleJobs.set(id, { resolve, reject });
-        getBubbleWorker().postMessage({ id, bitmap }, [bitmap]);
-      });
-    } catch (e) {
-      console.warn('Bubble detection in a worker failed, using the main thread', e);
-    }
-  }
-  try { return detectBubbles(img); } catch { return null; }
-}
 
 async function addPage(s, pg) {
   if (pg.tiledFor === s.id) return;
@@ -460,16 +516,11 @@ async function addPage(s, pg) {
     s.pendingPages--;
     if (s.stale() || pg.dropped) return;
   }
-  const n = Math.ceil(pg.h / Math.round((s.sparse ? 1400 : 1000) * pg.k));
-  const cuts = bubbleSafeCuts(pg.bubbles, pg.h, Math.ceil(pg.h / n));
-  const pad = Math.round(80 * pg.k);
-  for (let i = 0; i < cuts.length - 1; i++) {
-    const y = cuts[i];
-    const t = { pg, y, h: cuts[i + 1] - y, pad, started: false, done: false };
-    if (t.h <= 0) continue;
+  for (const plan of planTiles(pg.bubbles, pg.h, pg.k, s.sparse)) {
+    const t = { pg, ...plan, started: false, done: false };
     t.sentinel = document.createElement('div');
     t.sentinel.className = 'sentinel';
-    t.sentinel.style.top = `${y}px`;
+    t.sentinel.style.top = `${t.y}px`;
     t.sentinel.style.height = `${t.h}px`;
     pg.overlay.append(t.sentinel);
     sentinelTile.set(t.sentinel, t);
@@ -528,73 +579,19 @@ async function pump(s) {
 
 async function readTile(s, t) {
   const { pg } = t;
-  const top = Math.max(0, t.y - t.pad);
-  const bottom = Math.min(pg.h, t.y + t.h + t.pad);
-  canvas.width = pg.w;
-  canvas.height = bottom - top;
-  ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, pg.w, bottom - top);
-  const pixels = ctx.getImageData(0, 0, pg.w, bottom - top);
-  if (isBlank(pixels)) return [];
-  showScan(pg, t.y, t.h);
-  // Low-resolution images (manga pages, photos) have text too small for Tesseract:
-  // read them at 2x.
-  const up = s.sparse && pg.k < 1.5 && s.ocr.upscaleSmall ? 2 : 1;
-  if (up > 1) {
-    canvas.width = pg.w * up;
-    canvas.height = (bottom - top) * up;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, canvas.width, canvas.height);
-  }
-  const { data } = await s.ocr.recognize(canvas);
-  if (s.stale()) return [];
-  // A line belongs to the tile whose core [y, y + h) holds its centre; the padding
-  // only makes sure lines crossing a tile edge are read whole.
-  let groups = extractGroups(data, top, t.y, t.y + t.h, LANGS[s.src], { scale: up, sparse: s.sparse, bubbles: pg.bubbles });
-  if (s.sparse) groups = await rereadBubbles(s, t, groups);
-  if (s.stale()) return [];
-  groups.sort((a, b) => a.lines[0].y0 - b.lines[0].y0 || a.lines[0].x0 - b.lines[0].x0);
-  return groups.map((g) => addGroup(pg.overlay, g, sampleColors(pixels, top, g.lines, Math.round(3 * pg.k)), pg.k, !!LANGS[s.tgt].rtl));
+  const plans = await readPageTile(s, pg, t, () => showScan(pg, t.y, t.h));
+  return s.stale() ? [] : plans.map((plan) => mountGroup(pg.overlay, plan));
 }
 
 // Each speech bubble gets an OCR pass of its own: cropped, cleaned of the artwork
 // around it and enlarged, comic lettering reads far better than in the full page.
-async function rereadBubbles(s, t, groups) {
-  const { pg } = t;
-  const score = (list) => list.reduce((sum, g) => sum + g.score, 0);
-  for (const bb of pg.bubbles?.list ?? []) {
-    const cy = (bb.y0 + bb.y1) / 2;
-    if (!bb.text || cy < t.y || cy >= t.y + t.h) continue;
-    if (s.stale()) break;
-    // What the page-wide pass found here (lines it failed to place in the bubble included).
-    const old = groups.filter((g) => g.bubble?.root === bb
-      || (!g.bubble && g.lines.every((l) => bubbleContains(bb, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2))));
-    if (s.ocr.rereadBubbles === 'missing' && old.length) continue;
-    const crop = bubbleCrop(pg.img, bb, old.length ? Math.max(...old.map((g) => g.lineH)) : 0);
-    const { data } = await s.ocr.recognize(crop.canvas);
-    const fresh = bubbleGroups(data, crop, bb, LANGS[s.src]);
-    if (score(fresh) > score(old)) groups = groups.filter((g) => !old.includes(g)).concat(fresh);
-  }
-  return groups;
-}
-
 // Small MT models sometimes loop ("R//////…"): collapse runs and cap the length.
-function cleanOutput(out, src, lang) {
-  let t = out.replace(/(.)\1{3,}/gu, '$1$1$1').replace(/(\b\S+\b)( \1\b){2,}/giu, '$1').trim();
-  // English runs 3-5x longer than Chinese/Japanese in characters.
-  const max = Math.max(60, src.length * (lang?.dense ? 10 : 4));
-  if (t.length > max) t = `${t.slice(0, max).replace(/\s+\S*$/, '')}…`;
-  return t;
-}
+
 async function translateTile(s, t, items) {
   for (const it of items) {
     if (s.stale()) return;
     try {
-      let out = s.memo.get(it.text);
-      if (out === undefined) {
-        const already = s.detect && it.text.length >= 20 && fromLangTag(await s.detect(it.text).catch(() => null)) === s.tgt;
-        out = already ? '' : cleanOutput(String((await s.translator.translate(it.text)) ?? ''), it.text, LANGS[s.src]);
-        s.memo.set(it.text, out);
-      }
+      const out = await translateText(s, it.text);
       if (s.stale()) return;
       if (out) {
         paintGroup(it, out, s.tgt);
@@ -722,6 +719,7 @@ scanSel.addEventListener('change', () => {
 });
 
 function openLive(url) {
+  hideBotCheck();
   if (MANGADEX_URL.test(url)) { // an SPA the proxy can't load: use the direct image feed
     history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
     Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
@@ -768,6 +766,8 @@ async function startLiveSession() {
     real = realUrl(liveFrame.contentWindow.location);
   } catch {}
   liveStartedFor = doc ?? 'left';
+  if (doc?.documentElement?.hasAttribute('data-lens-botcheck')) return void showBotCheck(real || urlIn.value); // our proxy's own page for a bot check
+  hideBotCheck();
   if (!doc?.documentElement) {
     setStatus('Live: that link left the proxy, so this page can\'t be read. Use Back in the page, or open the address again.', false);
     return;
@@ -950,22 +950,18 @@ function watchLiveDoc(doc) {
 async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProgress }) {
   s.src = src;
   s.tgt = tgt;
-  while (!s.translator) {
-    try {
-      s.translator = await (pending ?? getTranslator(src, tgt, model, onModelProgress));
-    } catch (e) {
-      pending = null;
-      if (e?.name !== 'NotAllowedError') throw e;
-      setStatus('Chrome needs one tap to download the on-device language pack.', false);
-      await waitForClick(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
-    }
-    if (s.stale()) return false;
-  }
-  setStatus('Loading OCR…', null);
   s.sparse = sparse;
-  s.ocr = await getOcr(LANGS[src], { sparse, lite: LOW_END, onProgress: onModelProgress });
-  s.detect = await getDetector();
-  if (s.stale()) return false;
+  const engines = await loadEngines({
+    src, tgt, model, sparse, pending, onProgress: onModelProgress,
+    stale: s.stale,
+    onPhase: (text) => setStatus(text, null),
+    askTap: (label) => {
+      setStatus('Chrome needs one tap to download the on-device language pack.', false);
+      return waitForClick(label);
+    },
+  });
+  if (!engines) return false;
+  Object.assign(s, engines);
   const memoKey = `${src}>${tgt}:${model}`;
   if (!memos.has(memoKey)) memos.set(memoKey, new Map());
   s.memo = memos.get(memoKey);
@@ -975,6 +971,7 @@ async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProg
 
 async function run(input) {
   closeLive();
+  hideBotCheck();
   const s = newSession();
   const tgt = tgtSel.value;
   const picked = srcSel.value;
@@ -1030,8 +1027,9 @@ async function run(input) {
   } catch (e) {
     if (s.stale()) return;
     console.error(e);
-    setStatus(e?.message ?? String(e), false, true);
     setBusy(false);
+    if (e?.code === 'bot-check' && input.url) showBotCheck(input.url);
+    else setStatus(e?.message ?? String(e), false, true);
   }
 }
 

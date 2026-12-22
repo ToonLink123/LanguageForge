@@ -3,12 +3,12 @@
 // Returns the same block/paragraph/line/word shape as Tesseract.js, so the rest of
 // the app doesn't care which engine read the text.
 import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.mjs';
+import { HF, OCR_CACHE, acceptCachePort, openModelCache } from './modelcache.js';
 
 ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
 ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
 ort.env.logLevel = 'error';
 
-const HF = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${file}`;
 const REC_H = 48;
 const BATCH = 6;
 // Glyphs that separate menu items / breadcrumbs: start a new word around them.
@@ -21,6 +21,7 @@ let queue = Promise.resolve();
 const post = (msg, transfer) => self.postMessage(msg, transfer ?? []);
 
 self.onmessage = ({ data }) => {
+  if (data.type === 'cache-port') return acceptCachePort(data.port); // shared model cache (see modelcache.js)
   queue = queue.then(() => handle(data));
 };
 
@@ -59,7 +60,7 @@ async function idbDo(mode, fn) {
 
 async function download(url, id) {
   // Cache Storage needs a secure context (https/localhost); fall back to IndexedDB.
-  const cache = self.caches ? await caches.open('lens-ocr-v1').catch(() => null) : null;
+  const cache = await openModelCache(OCR_CACHE);
   if (cache) {
     const hit = await cache.match(url);
     if (hit) return hit.arrayBuffer();

@@ -5,6 +5,14 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+
+// The bookmarklet and the engine page it embeds load on other sites, some of which
+// send Cross-Origin-Embedder-Policy: require-corp. (Keep in sync with vercel.json.)
+const CROSS_ORIGIN_FILES = new Set([
+  '/engine.html', '/engine.js', '/bookmarklet.js', '/bookmarklet-link.js',
+  '/ocr.js', '/translator.js', '/languages.js', '/bubbles.js', '/paint.js',
+  '/paddle-worker.js', '/bubble-worker.js', '/translate-worker.js',
+]);
 import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, findBrowser, proxyImage } from './lib/core.js';
 import { PREFIX, leakRedirect, proxyRequest } from './lib/proxy.js';
 
@@ -52,8 +60,9 @@ async function serveStatic(pathname, req, res) {
     ...BASE_HEADERS,
     'content-type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
     // Small files; no-store guarantees a reload never mixes old and new modules.
-    'cache-control': 'no-store',
-  });
+      'cache-control': 'no-store',
+      ...(CROSS_ORIGIN_FILES.has(rel) && { 'cross-origin-resource-policy': 'cross-origin' }),
+    });
   res.end(req.method === 'HEAD' ? undefined : data);
 }
 
@@ -72,8 +81,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname === '/api/capture') return void sendJson(res, 200, await captureManifest(u.searchParams, await readJson(req)));
     if (u.pathname === '/api/img') {
-      const { type, buf } = await proxyImage(u.searchParams);
-      res.writeHead(200, { ...BASE_HEADERS, 'content-type': type, 'cache-control': 'public, max-age=86400' });
+        const { type, buf, headers } = await proxyImage(u.searchParams, req);
+        res.writeHead(200, { ...BASE_HEADERS, 'content-type': type, 'cache-control': 'public, max-age=86400', ...headers });
       return void res.end(buf);
     }
     try {

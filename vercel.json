@@ -21,6 +21,12 @@
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Referrer-Policy", "value": "no-referrer" }
       ]
+    },
+      {
+        "source": "/(engine\\.html|engine\\.js|bookmarklet\\.js|bookmarklet-link\\.js|ocr\\.js|translator\\.js|languages\\.js|bubbles\\.js|paint\\.js|paddle-worker\\.js|bubble-worker\\.js|translate-worker\\.js)",
+      "headers": [
+        { "key": "Cross-Origin-Resource-Policy", "value": "cross-origin" }
+      ]
     }
   ]
 }

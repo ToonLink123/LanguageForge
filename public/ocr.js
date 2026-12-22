@@ -6,6 +6,7 @@
 //    tone marks) and if PaddleOCR can't start.
 // Both return Tesseract's block/paragraph/line/word shape.
 import { bubbleAt, bubbleParts, partIndexAt, splitBubble } from './bubbles.js';
+import { HF, OCR_CACHE, bridgeCaches, cachedAll } from "./modelcache.js";
 
 const PADDLE = 'PaddlePaddle/';
 let tess = null; // { worker, lang, psm }
@@ -38,6 +39,7 @@ function paddleCall(msg, transfer = [], onProgress) {
 async function paddleEngine(models, lang, lite, onProgress) {
   if (!paddle) {
     const worker = new Worker(new URL('./paddle-worker.js', import.meta.url), { type: 'module' });
+    bridgeCaches(worker); // models shared across sites, when the browser allows it
     const state = { worker, pending: new Map(), seq: 0 };
     worker.onmessage = ({ data }) => {
       const p = state.pending.get(data.id);
@@ -60,7 +62,7 @@ async function paddleEngine(models, lang, lite, onProgress) {
     files.set(p.file, [p.loaded, p.total]);
     let loaded = 0, total = 0;
     for (const [l, t] of files.values()) { loaded += l; total += t; }
-    onProgress?.({ label: `Downloading OCR models (${models.name})`, progress: loaded / total });
+    onProgress?.({ label: `Downloading OCR models (${models.name})`, progress: loaded / total, loaded, total });
   });
   const opts = { maxSide: lite ? 1280 : 1600, vertical: !!lang.cjk };
   return {
@@ -469,4 +471,10 @@ function joinLine(acc, next, lang) {
   if (lang.cjk && (CJK_CHAR.test(acc.at(-1)) || CJK_CHAR.test(next[0]))) return acc + next;
   if (/\p{Ll}-$/u.test(acc) && /^\p{Ll}/u.test(next)) return acc.slice(0, -1) + next;
   return `${acc} ${next}`;
+}
+/** Whether the PaddleOCR files for a language are already in the cache (false for Tesseract languages). */
+export function ocrCached(lang, lite = false) {
+  const models = paddleModels(lang, lite);
+  if (!models) return Promise.resolve(true);
+  return cachedAll(OCR_CACHE, [models.det, models.rec].flatMap((repo) => ['inference.onnx', 'inference.yml'].map((f) => HF(repo, f))));
 }
