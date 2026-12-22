@@ -3,10 +3,11 @@
 // OCR and translation here (in workers), and answers with plain data to paint:
 // never HTML. Any site may embed it, so every message is validated and answers
 // go only to the port that was handed over.
-import { LANGS, fromLangTag } from './languages.js';
+import { LANGS, canRead, fromLangTag } from './languages.js';
 import { LOW_END, canvasAltered, findBubbles, loadEngines, planTiles, readTile, translateText } from './pipeline.js';
 import { layoutGroup } from './paint.js';
 import { ocrCached, releaseOcr } from './ocr.js';
+import { releaseTranslator, translatorCached } from './translator.js';
 import { canShareCaches, cachesShared, shareAppCaches, shareIfGranted, storageAccessState } from './modelcache.js';
 
 const TAP_WAIT = 45_000; // ms a strip waits for a tap before carrying on without it
@@ -14,7 +15,7 @@ const MAX_BYTES = 40e6;
 const MAX_SIDE = 60000;
 const MAX_PIXELS = LOW_END ? 40e6 : 100e6;
 const MAX_QUEUE = 4;
-const IDLE_MS = 60_000; // free the OCR engine's memory when nothing arrives for a minute
+const IDLE_MS = 60_000; // free the models' memory when nothing arrives for a minute
 const PREFS_KEY = 'lens-bookmarklet';
 
 const $ = (id) => document.getElementById(id);
@@ -58,7 +59,6 @@ function askTap(label, text = 'Chrome needs one tap to download its language pac
     $('skip').onclick = () => finish('skip');
     // A visitor who ignores the strip is not left waiting: carry on as if they skipped.
     timer = setTimeout(() => {
-      post({ type: 'notice', text: 'No tap came, so it carried on without it.' });
       finish('skip');
     }, TAP_WAIT);
   });
@@ -112,11 +112,12 @@ const onProgress = (p) => {
 // Chrome can hand this frame the app's own model caches (one allow, from a real tap), so
 // models downloaded on any site are reused. Asked only where it can help: the models
 // are not in this site's storage yet and Chrome has not been told yes or no before.
+const modelsCached = async ({ src, tgt }) => (await ocrCached(LANGS[src], LOW_END)) && translatorCached(src, tgt);
 let sharingOffered = false;
 async function offerSharing(job) {
   if (sharingOffered || cachesShared() || !canShareCaches()) return;
   sharingOffered = true;
-  if (await ocrCached(LANGS[job.src], LOW_END)) return;
+  if (await modelsCached(job)) return;
   if ((await storageAccessState()) !== 'prompt') return;
   let sharing = null;
   const answer = await askTap(
@@ -134,7 +135,7 @@ async function ensureEngines(job, stale) {
   await offerSharing(job);
   if (stale()) return null;
   // Before the first big download, say what it means in this browser.
-  if (!(await ocrCached(LANGS[job.src], LOW_END))) {
+  if (!(await modelsCached(job))) {
     post({
       type: 'notice',
       text: cachesShared()
@@ -143,7 +144,7 @@ async function ensureEngines(job, stale) {
     });
   }
   const loaded = await loadEngines({
-    src: job.src, tgt: job.tgt, model: 'auto', sparse: true, parallel: true, stale, askTap, onProgress,
+    src: job.src, tgt: job.tgt, model: 'auto', parallel: true, stale, askTap, onProgress,
     onPhase: (text) => post({ type: 'phase', text }),
   });
   if (!loaded) return null;
@@ -230,7 +231,7 @@ async function drain() {
     current = null;
   }
   clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => { engines = null; releaseOcr(); }, IDLE_MS);
+  idleTimer = setTimeout(() => { engines = null; releaseOcr(); releaseTranslator(); }, IDLE_MS);
 }
 
 // ---------- messages from the page ----------
@@ -239,7 +240,7 @@ function onPage({ data: d }) {
   if (d.type === 'image') {
     const okBlob = d.blob instanceof Blob && d.blob.size > 0 && d.blob.size <= MAX_BYTES;
     const okUrl = typeof d.url === 'string' && d.url.length <= 4096 && /^https?:\/\//i.test(d.url);
-    if (!isId(d.id) || !isLang(d.src) || !isLang(d.tgt) || okBlob === okUrl) {
+    if (!isId(d.id) || !isLang(d.src) || !canRead(d.src) || !isLang(d.tgt) || okBlob === okUrl) {
       return post({ type: 'error', id: isId(d.id) ? d.id : -1, code: 'bad-request', message: 'Bad request.' });
     }
     if (queue.length >= MAX_QUEUE) return post({ type: 'error', id: d.id, code: 'busy', message: 'The engine is busy.' });
@@ -263,6 +264,7 @@ function close() {
   for (const j of [current, ...queue]) if (j) j.cancelled = true;
   stripDone?.('cancel');
   releaseOcr();
+  releaseTranslator();
   port?.close();
   port = null;
 }
@@ -275,13 +277,13 @@ addEventListener('message', async (e) => {
   port = e.ports[0];
   port.onmessage = onPage;
   const saved = loadPrefs();
-  const src = isLang(saved.src) ? saved.src : fromLangTag(tag(d.lang));
+  const src = [saved.src, fromLangTag(tag(d.lang))].find((l) => isLang(l) && canRead(l)) ?? null;
   const tgt = isLang(saved.tgt) ? saved.tgt : fromLangTag(tag(d.nav)) ?? 'en';
   // Chrome can give this frame the app's own model caches, so models are fetched once for all sites.
   const sharedModels = await shareIfGranted();
   post({
     type: 'ready', src, tgt, lite: LOW_END, canvasAltered: canvasAltered(), sharedModels,
-    langs: Object.entries(LANGS).map(([code, l]) => [code, l.name]),
+    langs: Object.entries(LANGS).map(([code, l]) => [code, l.name, canRead(code)]),
   });
 });
 

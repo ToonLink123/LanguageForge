@@ -40,3 +40,5 @@
 /* contain: fitting the translated text lays out this box only, never the site. */
 .lens-page { position: relative; contain: strict; }
 .lens-off .lens-layer { opacity: 0; }
+/* Page text translated in place: sites in Chinese or Japanese may break lines anywhere. */
+html:not(.lens-off) [data-lens-text] { word-break: normal !important; overflow-wrap: anywhere !important; }

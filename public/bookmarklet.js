@@ -184,8 +184,8 @@
 
   function fillLanguages(langs) {
     fromSel.replaceChildren(new Option('From…', ''));
-    for (const [code, name] of langs) {
-      fromSel.append(new Option(name, code));
+    for (const [code, name, readable] of langs) {
+      if (readable) fromSel.append(new Option(name, code));
       toSel.append(new Option(name, code));
     }
     fromSel.value = src;
@@ -256,7 +256,7 @@
     src = typeof d.src === 'string' ? d.src : '';
     tgt = typeof d.tgt === 'string' ? d.tgt : 'en';
     engineAltered = !!d.canvasAltered;
-    if (Array.isArray(d.langs)) fillLanguages(d.langs.filter((l) => Array.isArray(l) && typeof l[0] === 'string').map((l) => [l[0], String(l[1])]));
+    if (Array.isArray(d.langs)) fillLanguages(d.langs.filter((l) => Array.isArray(l) && typeof l[0] === 'string').map((l) => [l[0], String(l[1]), !!l[2]]));
     render();
     scan();
   }

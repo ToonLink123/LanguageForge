@@ -1,21 +1,17 @@
 // PaddleOCR in the browser: PP-OCRv6 (or a PP-OCRv5 script model) text detection
 // + recognition on ONNX Runtime Web, in a Web Worker so the page never stalls.
-// Returns the same block/paragraph/line/word shape as Tesseract.js, so the rest of
-// the app doesn't care which engine read the text.
-import * as ort from 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/ort.wasm.min.mjs';
-import { HF, OCR_CACHE, acceptCachePort, openModelCache } from './modelcache.js';
-
-ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
-ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
-ort.env.logLevel = 'error';
+// Runs on the graphics card (WebGPU), or on the CPU (WebAssembly) where there is none.
+import { gpuSupport } from './gpu.js';
+import { HF, OCR_CACHE, acceptCachePort, loadModelFile } from './modelcache.js';
+import { ort } from './ort.js';
 
 const REC_H = 48;
 const BATCH = 6;
 // Glyphs that separate menu items / breadcrumbs: start a new word around them.
 const SEPARATORS = new Set(['|', '¦', '•', '·', '・', '>', '›', '»', '<', '‹', '«']);
 
-let det = null; // { repo, session, thresh, boxThresh, unclip }
-let rec = null; // { repo, session, dict, reverse }
+let det = null; // { repo, session, gpu, thresh, boxThresh, unclip }
+let rec = null; // { repo, session, gpu, dict, reverse }
 let queue = Promise.resolve();
 
 const post = (msg, transfer) => self.postMessage(msg, transfer ?? []);
@@ -30,7 +26,7 @@ async function handle(msg) {
   try {
     if (msg.type === 'load') {
       await load(msg.det, msg.rec, id);
-      post({ id, result: true });
+      post({ id, result: { gpu: det.gpu && rec.gpu } });
     } else if (msg.type === 'recognize') {
       post({ id, result: await recognize(msg.bitmap, msg.opts ?? {}) });
     }
@@ -39,56 +35,7 @@ async function handle(msg) {
   }
 }
 
-// ---------- model files: downloaded once, then cached ----------
-function idb() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open('lens-ocr-models', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('files');
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-async function idbDo(mode, fn) {
-  const db = await idb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('files', mode);
-    const q = fn(tx.objectStore('files'));
-    tx.oncomplete = () => resolve(q.result);
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function download(url, id) {
-  // Cache Storage needs a secure context (https/localhost); fall back to IndexedDB.
-  const cache = await openModelCache(OCR_CACHE);
-  if (cache) {
-    const hit = await cache.match(url);
-    if (hit) return hit.arrayBuffer();
-  } else {
-    const hit = await idbDo('readonly', (s) => s.get(url)).catch(() => null);
-    if (hit) return hit;
-  }
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`Couldn't download the OCR model (HTTP ${r.status})`);
-  const total = Number(r.headers.get('content-length')) || 0;
-  const reader = r.body.getReader();
-  const chunks = [];
-  let loaded = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    loaded += value.length;
-    post({ id, type: 'progress', file: url, loaded, total });
-  }
-  const buf = new Uint8Array(loaded);
-  let offset = 0;
-  for (const c of chunks) { buf.set(c, offset); offset += c.length; }
-  if (cache) await cache.put(url, new Response(buf)).catch(() => {});
-  else await idbDo('readwrite', (s) => s.put(buf.buffer, url)).catch(() => {});
-  return buf.buffer;
-}
-
+// ---------- models ----------
 const yamlNumber = (yml, key, fallback) => {
   const m = yml.match(new RegExp(`^\\s*${key}:\\s*([\\d.]+)`, 'm'));
   return m ? Number(m[1]) : fallback;
@@ -111,24 +58,48 @@ function parseDict(yml) {
   return dict;
 }
 
+let watching = false;
+
+/** { session, gpu }: on the graphics card when it can run the model, else on the CPU. */
+async function start(model) {
+  const options = { graphOptimizationLevel: 'all', logSeverityLevel: 3 };
+  if ((await gpuSupport()).gpu) {
+    try {
+      const session = await ort.InferenceSession.create(model, { ...options, executionProviders: ['webgpu'] });
+      if (!watching) {
+        watching = true;
+        const device = await ort.env.webgpu.device;
+        device.lost.then(({ message }) => post({ type: 'lost', error: `The graphics card was reset: ${message}` }));
+      }
+      return { session, gpu: true };
+    } catch (e) {
+      console.warn('OCR on WebGPU failed, using the CPU', e);
+    }
+  }
+  return { session: await ort.InferenceSession.create(model, { ...options, executionProviders: ['wasm'] }), gpu: false };
+}
+
 async function load(detRepo, recRepo, id) {
-  const options = { executionProviders: ['wasm'], graphOptimizationLevel: 'all', logSeverityLevel: 3 };
-  const text = async (url) => new TextDecoder().decode(await download(url, id));
+  const file = (repo, name) => loadModelFile(OCR_CACHE, HF(repo, name), (p) => post({ ...p, id, type: 'progress' }));
+  const files = async (repo) => {
+    const [model, yml] = await Promise.all([file(repo, 'inference.onnx'), file(repo, 'inference.yml')]);
+    return [model, new TextDecoder().decode(yml)];
+  };
   if (det?.repo !== detRepo) {
-    const [model, yml] = await Promise.all([download(HF(detRepo, 'inference.onnx'), id), text(HF(detRepo, 'inference.yml'))]);
+    const [model, yml] = await files(detRepo);
     det = {
       repo: detRepo,
-      session: await ort.InferenceSession.create(model, options),
+      ...await start(model),
       thresh: yamlNumber(yml, 'thresh', 0.3),
       boxThresh: yamlNumber(yml, 'box_thresh', 0.6),
       unclip: yamlNumber(yml, 'unclip_ratio', 1.5),
     };
   }
   if (rec?.repo !== recRepo) {
-    const [model, yml] = await Promise.all([download(HF(recRepo, 'inference.onnx'), id), text(HF(recRepo, 'inference.yml'))]);
+    const [model, yml] = await files(recRepo);
     rec = {
       repo: recRepo,
-      session: await ort.InferenceSession.create(model, options),
+      ...await start(model),
       dict: parseDict(yml),
       // PaddleOCR's Arabic model reads right-to-left text in visual order.
       reverse: /arabic/i.test(recRepo),
@@ -345,10 +316,11 @@ async function recognize(bitmap, { maxSide = 1600, vertical: allowVertical = fal
   if (!det || !rec) throw new Error('OCR models not loaded');
   const W = bitmap.width, H = bitmap.height;
   const src = new OffscreenCanvas(W, H);
-  src.getContext('2d').drawImage(bitmap, 0, 0);
+  // Read back by every resize below: kept in ordinary memory, where that is faster and scales text more cleanly.
+  src.getContext('2d', { willReadFrequently: true }).drawImage(bitmap, 0, 0);
   bitmap.close();
   const boxes = await detect(src, W, H, maxSide);
   const lines = boxes.length ? await readLines(src, boxes, allowVertical) : [];
   lines.sort((p, q) => p.bbox.y0 - q.bbox.y0 || p.bbox.x0 - q.bbox.x0);
-  return { blocks: [{ paragraphs: [{ lines }] }] };
+  return lines;
 }

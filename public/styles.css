@@ -112,6 +112,8 @@ progress:indeterminate { background: linear-gradient(90deg, var(--panel-2) 0 30%
 .examples span { color: var(--muted); }
 .examples button { border: 1px solid var(--line); background: var(--panel); border-radius: 99px; padding: 8px 14px; cursor: pointer; }
 .examples button:hover { border-color: var(--accent); }
+.credit { margin: 20px 0 0; color: var(--muted); font-size: 12.5px; }
+.credit a { color: inherit; }
 
 /* ---------- bookmark install + bot-check panel ---------- */
 .install { margin: 32px auto 0; padding: 16px; max-width: 640px; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }

@@ -34,18 +34,17 @@
         <button id="action" type="button" class="action" hidden></button>
       </div>
       <div class="tools">
-        <select id="model" aria-label="Translation model" title="Translation model, all on-device. Auto = Chrome built-in AI when available, else Opus-MT (~110 MB per pair). NLLB-200 = best quality, ~900 MB one-time download.">
-          <option value="auto">Auto model</option>
-          <option value="opus">Opus-MT · small</option>
-          <option value="nllb">NLLB-200 · best</option>
+        <select id="model" aria-label="Translation model" title="Translation model, on-device. PLaMo runs on the graphics card (WebGPU) after a one-time ~500 MB download; where it can't run, Chrome's built-in translator takes over.">
+          <option value="auto">PLaMo 3 Translate</option>
+          <option value="chrome">Chrome built-in</option>
         </select>
         <select id="quality" aria-label="OCR quality" title="Capture resolution — higher reads small text better but is slower">
           <option value="1">1× · fast</option>
           <option value="2">2× · sharp</option>
         </select>
         <label class="ghost-btn" title="Translate an image file">Image…<input id="file" type="file" accept="image/*" hidden></label>
-        <button id="live" class="ghost-btn" type="button" aria-pressed="false" title="Browse the real site inside the app (scroll, click, log in); new manga pages are translated as they appear">Live</button>
-        <select id="scanEvery" aria-label="How often Live mode looks for new pages" title="How often Live mode checks for new or changed manga pages" hidden>
+        <button id="live" class="ghost-btn" type="button" aria-pressed="false" title="Browse the real site inside the app (scroll, click, log in); its text and pictures are translated as you go">Live</button>
+        <select id="scanEvery" aria-label="How often Live mode looks for changes" title="How often Live mode checks for new or changed text and pictures" hidden>
           <option value="250">Scan 0.25 s</option>
           <option value="500">Scan 0.5 s</option>
           <option value="1000" selected>Scan 1 s</option>
@@ -68,8 +67,8 @@
       <p class="lede">The page is rendered to pixels, text is read with OCR — including text baked into images and manga — and every block is translated and painted back in place. OCR and translation run <b>on this device</b>, only for what you're looking at, so it stays light on phones.</p>
       <ol class="steps">
         <li><span>1</span><div><b>Render</b><small>Your local Chrome/Edge captures the full page.</small></div></li>
-        <li><span>2</span><div><b>Read</b><small>PaddleOCR (WebAssembly) finds every line of text, even vertical Japanese.</small></div></li>
-        <li><span>3</span><div><b>Translate</b><small>Chrome built-in AI, or Opus-MT / NLLB-200 via Transformers.js.</small></div></li>
+        <li><span>2</span><div><b>Read</b><small>PaddleOCR finds every line of text, even vertical Japanese.</small></div></li>
+        <li><span>3</span><div><b>Translate</b><small>PLaMo 3 Translate on your graphics card, or Chrome's built-in translator.</small></div></li>
       </ol>
       <div class="examples">
         <span>Try:</span>
@@ -78,7 +77,7 @@
         <button type="button" data-url="https://www.spiegel.de/" data-src="de">Der Spiegel 🇩🇪</button>
         <button type="button" data-url="https://www.naver.com/" data-src="ko">Naver 🇰🇷</button>
         <button type="button" data-url="https://es.wikipedia.org/wiki/Wikipedia:Portada" data-src="es">Wikipedia ES 🇪🇸</button>
-        <button type="button" data-url="https://mangadex.org/chapter/fc41ff35-3465-4d38-b77c-6e69a3518244/2" data-src="auto">Manga (MangaDex, VI) 🇻🇳</button>
+        <button type="button" data-url="https://mangadex.org/chapter/dbfa0b97-7254-47c1-877e-84685d2af53b/6" data-src="auto">Manga (MangaDex, IT) 🇮🇹</button>
       </div>
 
       <section id="install" class="install" aria-labelledby="installTitle">
@@ -116,8 +115,9 @@
             </ol>
           </details>
         </div>
-        <p class="bm-note">The first use downloads about 130 MB. Chrome can share it between sites after one tap; other browsers download it once per site. Images the page won't let us read are fetched through this app's server.</p>
+        <p class="bm-note">The first use downloads about 550 MB, mostly the translation model. Chrome can share it between sites after one tap; other browsers download it once per site. Images the page won't let us read are fetched through this app's server.</p>
       </section>
+      <p class="credit">Built with PLaMo · <a href="https://plamo.preferredai.jp/info/plamo-community-license-en" target="_blank" rel="noopener noreferrer">PLaMo Community License</a></p>
     </section>
 
     <section id="stage" class="stage" hidden>

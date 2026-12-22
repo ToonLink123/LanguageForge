@@ -1,47 +1,21 @@
-// On-device translation. Prefers Chrome's built-in Translator API (Chrome 138+);
-// otherwise runs Opus-MT (~110 MB per language pair) or, for pairs Opus-MT
-// doesn't cover, NLLB-200 (~900 MB) in a Web Worker via Transformers.js.
+// On-device translation. PLaMo 3 Translate on the graphics card (WebGPU, one ~500 MB
+// download for every language pair) comes first; Chrome's built-in Translator API is the
+// backup, for devices that can't run PLaMo and languages it doesn't know.
+import { gpuSupport } from './gpu.js';
 import { LANGS } from './languages.js';
-import { bridgeCaches } from './modelcache.js';
+import { MT_CACHE, PLAMO_FILES, bridgeCaches, cachedAll } from './modelcache.js';
 
+const PLAMO = 'PLaMo 3 Translate 0.8B';
 const cache = new Map();
 const pending = new Map();
 let worker = null;
 let seq = 0;
-
-// Xenova/opus-mt-* checkpoints with ONNX weights on the Hugging Face Hub.
-const OPUS = new Set([
-  'ar-en', 'de-en', 'es-en', 'fr-en', 'hi-en', 'id-en', 'it-en', 'ja-en', 'ko-en', 'nl-en', 'pl-en',
-  'ru-en', 'th-en', 'tr-en', 'uk-en', 'vi-en', 'zh-en', 'pt-en',
-  'en-ar', 'en-de', 'en-es', 'en-fr', 'en-hi', 'en-id', 'en-it', 'en-nl', 'en-ru', 'en-uk', 'en-vi', 'en-zh',
-  'de-es', 'de-fr', 'es-de', 'es-fr', 'es-it', 'es-ru', 'fr-de', 'fr-es', 'fr-ru', 'it-es', 'it-fr',
-  'nl-fr', 'ru-es', 'ru-fr', 'ru-uk', 'uk-ru',
-]);
-const OPUS_ID = { 'tr-en': 'Xenova/opus-mt-tc-big-tr-en', 'pt-en': 'Xenova/opus-mt-ROMANCE-en' };
-const opusCode = (l) => (l === 'zh-Hant' ? 'zh' : l);
-
-function opusStep(src, tgt) {
-  if (tgt === 'zh-Hant') return null; // en-zh only produces Simplified
-  const pair = `${opusCode(src)}-${opusCode(tgt)}`;
-  return OPUS.has(pair) ? { model: OPUS_ID[pair] ?? `Xenova/opus-mt-${pair}` } : null;
-}
-
-function localPlan(src, tgt, preferNllb) {
-  const direct = !preferNllb && opusStep(src, tgt);
-  if (direct) return { name: `Opus-MT ${src}→${tgt}`, size: '~110 MB', steps: [direct] };
-  const a = !preferNllb && opusStep(src, 'en'), b = !preferNllb && opusStep('en', tgt);
-  if (a && b) return { name: `Opus-MT ${src}→en→${tgt}`, size: '~220 MB', steps: [a, b] };
-  return {
-    name: 'NLLB-200',
-    size: '~900 MB',
-    steps: [{ model: 'Xenova/nllb-200-distilled-600M', opts: { src_lang: LANGS[src].nllb, tgt_lang: LANGS[tgt].nllb } }],
-  };
-}
+let plamoError = null; // why PLaMo failed to start: not tried again until the page reloads
 
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 
 /**
- * @param {'auto'|'opus'|'nllb'} model  auto = Chrome built-in AI when available, else Opus-MT
+ * @param {'auto'|'chrome'} model  auto = PLaMo, else Chrome's built-in translator; chrome = built-in only
  * @returns {Promise<{ name: string, translate(text: string): Promise<string> }>}
  * Rejects with name === 'NotAllowedError' when Chrome needs a fresh click to download a language pack.
  */
@@ -49,39 +23,89 @@ export function getTranslator(src, tgt, model, onProgress) {
   const key = `${src}>${tgt}:${model}`;
   let p = cache.get(key);
   if (!p) {
-    p = model === 'auto' ? create(src, tgt, onProgress) : createLocal(src, tgt, onProgress, model === 'nllb');
+    p = create(src, tgt, model, onProgress);
     cache.set(key, p);
     p.catch(() => cache.delete(key));
   }
   return p;
 }
 
-async function create(src, tgt, onProgress) {
-  if ('Translator' in self) {
-    const opts = { sourceLanguage: src, targetLanguage: tgt };
-    let availability = 'unavailable';
-    // Some Chromium builds expose the API but never answer: don't hang on it.
-    try { availability = await withTimeout(self.Translator.availability(opts), 4000); } catch {}
-    if (availability !== 'unavailable') {
-      if (availability !== 'available' && navigator.userActivation && !navigator.userActivation.isActive) {
-        throw Object.assign(new Error('A click is needed to download the language pack'), { name: 'NotAllowedError' });
-      }
+async function create(src, tgt, model, onProgress) {
+  // Both WebGPU and Chrome's translator exist on secure pages only.
+  if (!isSecureContext) throw new Error('Translation only works on a secure address: open this app over https:// or on localhost.');
+  let why = null;
+  if (model !== 'chrome') {
+    why = await plamoBlocked(src, tgt);
+    if (!why) {
       try {
-        const t = await self.Translator.create({
-          ...opts,
-          monitor(m) {
-            m.addEventListener('downloadprogress', (e) =>
-              onProgress?.({ label: 'Downloading Chrome language pack', progress: e.loaded }));
-          },
-        });
-        return { name: 'Chrome built-in AI', translate: (text) => t.translate(text) };
+        return await createPlamo(src, tgt, onProgress);
       } catch (e) {
-        if (e?.name === 'NotAllowedError') throw e;
-        console.warn('Chrome Translator failed, using a local model instead', e);
+        console.warn("PLaMo failed to start, trying Chrome's built-in translator", e);
+        plamoError = e;
+        why = await plamoBlocked(src, tgt);
       }
     }
   }
-  return createLocal(src, tgt, onProgress);
+  const chrome = await createChrome(src, tgt, onProgress);
+  if (chrome) return chrome;
+  const pair = `${LANGS[src].name} → ${LANGS[tgt].name}`;
+  throw new Error(why
+    ? `${why} Chrome's built-in translator, the backup, isn't available here for ${pair}.`
+    : `Chrome's built-in translator isn't available here for ${pair}. Pick PLaMo in the model menu.`);
+}
+
+/** Why PLaMo can't translate this pair on this device, or null when it can. */
+async function plamoBlocked(src, tgt) {
+  for (const l of [src, tgt]) if (!LANGS[l].plamo) return `${PLAMO} doesn't know ${LANGS[l].name}.`;
+  if (!(await gpuSupport()).f16) return `${PLAMO} needs WebGPU with 16-bit float support, which this browser or graphics card doesn't offer.`;
+  return plamoError && `${PLAMO} failed to start (${plamoError.message}).`;
+}
+
+/** Whether PLaMo needs no download for this pair: already cached, or it can't run here anyway. */
+export async function translatorCached(src, tgt) {
+  return !!(await plamoBlocked(src, tgt)) || cachedAll(MT_CACHE, Object.values(PLAMO_FILES));
+}
+
+async function createPlamo(src, tgt, onProgress) {
+  const files = new Map();
+  await call({ type: 'load' }, ({ file, loaded, total }) => {
+    if (!total) return;
+    files.set(file, [loaded, total]);
+    let done = 0;
+    let all = 0;
+    for (const [l, t] of files.values()) { done += l; all += t; }
+    onProgress?.({ label: `Downloading ${PLAMO} (one-time)`, progress: done / all, loaded: done, total: all });
+  });
+  return {
+    name: `${PLAMO} (WebGPU)`,
+    translate: (text) => call({ type: 'translate', src: LANGS[src].plamo, tgt: LANGS[tgt].plamo, text }),
+  };
+}
+
+async function createChrome(src, tgt, onProgress) {
+  if (!('Translator' in self)) return null;
+  const opts = { sourceLanguage: src, targetLanguage: tgt };
+  let availability = 'unavailable';
+  // Some Chromium builds expose the API but never answer: don't hang on it.
+  try { availability = await withTimeout(self.Translator.availability(opts), 4000); } catch {}
+  if (availability === 'unavailable') return null;
+  if (availability !== 'available' && navigator.userActivation && !navigator.userActivation.isActive) {
+    throw Object.assign(new Error('A click is needed to download the language pack'), { name: 'NotAllowedError' });
+  }
+  try {
+    const t = await self.Translator.create({
+      ...opts,
+      monitor(m) {
+        m.addEventListener('downloadprogress', (e) =>
+          onProgress?.({ label: 'Downloading Chrome language pack', progress: e.loaded }));
+      },
+    });
+    return { name: 'Chrome built-in AI', translate: (text) => t.translate(text) };
+  } catch (e) {
+    if (e?.name === 'NotAllowedError') throw e;
+    console.warn('Chrome Translator failed', e);
+    return null;
+  }
 }
 
 let detectorPromise = null;
@@ -107,23 +131,6 @@ export function getDetector() {
   return detectorPromise;
 }
 
-async function createLocal(src, tgt, onProgress, preferNllb = false) {
-  const plan = localPlan(src, tgt, preferNllb);
-  const files = new Map();
-  await call({ type: 'load', steps: plan.steps }, (p) => {
-    if (p.status !== 'progress' || !p.total) return;
-    files.set(`${p.name}/${p.file}`, [p.loaded, p.total]);
-    let loaded = 0;
-    let total = 0;
-    for (const [l, t] of files.values()) { loaded += l; total += t; }
-    onProgress?.({ label: `Downloading ${plan.name} model (one-time, ${plan.size})`, progress: loaded / total, loaded, total });
-  });
-  return {
-    name: `${plan.name} (Transformers.js)`,
-    translate: (text) => call({ type: 'translate', steps: plan.steps, text }),
-  };
-}
-
 function call(msg, onProgress) {
   worker ??= spawnWorker();
   const id = ++seq;
@@ -137,6 +144,7 @@ function spawnWorker() {
   const w = new Worker(new URL('./translate-worker.js', import.meta.url), { type: 'module' });
   bridgeCaches(w); // models shared across sites, when the browser allows it
   w.onmessage = ({ data }) => {
+    if (data.type === 'lost') return drop(new Error(data.error));
     const p = pending.get(data.id);
     if (!p) return;
     if (data.type === 'progress') return p.onProgress?.(data);
@@ -144,10 +152,18 @@ function spawnWorker() {
     if (data.error) p.reject(new Error(data.error));
     else p.resolve(data.result);
   };
-  w.onerror = (e) => {
-    for (const p of pending.values()) p.reject(new Error(e.message || 'Translation worker failed to start'));
-    pending.clear();
-    worker = null;
-  };
+  w.onerror = (e) => drop(new Error(e.message || 'Translation worker failed to start'));
   return w;
+}
+
+function drop(error) {
+  worker?.terminate();
+  worker = null;
+  for (const p of pending.values()) p.reject(error);
+  pending.clear();
+}
+
+/** Frees the model's memory. Translators stay usable: the next text loads it again from the cache. */
+export function releaseTranslator() {
+  drop(new Error('The translator was released'));
 }

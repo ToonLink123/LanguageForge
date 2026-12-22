@@ -7,8 +7,8 @@ import { bubbleGroups, extractGroups, getOcr } from './ocr.js';
 import { isBlank, planGroup, sampleColors } from './paint.js';
 import { bubbleContains, bubbleCrop, bubbleSafeCuts, detectBubbles } from './bubbles.js';
 
-// Phones and low-memory devices get a lighter setup: smaller look-ahead, no
-// 900 MB model, and the OCR engine is unloaded as soon as a page is finished.
+// Phones and low-memory devices get a lighter setup: smaller look-ahead, smaller OCR
+// models, and the models are unloaded as soon as a page is finished.
 export const IS_PHONE = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
 export const LOW_END = IS_PHONE || (navigator.deviceMemory ?? 8) <= 4;
 
@@ -103,57 +103,42 @@ export async function readTile(job, pg, t, onScan) {
   const pixels = ctx.getImageData(0, 0, pg.w, bottom - top);
   if (isBlank(pixels)) return [];
   onScan?.();
-  // Low-resolution images (manga pages, photos) have text too small for Tesseract:
-  // read them at 2x.
-  const up = sparse && pg.k < 1.5 && ocr.upscaleSmall ? 2 : 1;
-  if (up > 1) {
-    canvas.width = pg.w * up;
-    canvas.height = (bottom - top) * up;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(pg.img, 0, top, pg.w, bottom - top, 0, 0, canvas.width, canvas.height);
-  }
-  const { data } = await ocr.recognize(canvas);
+  const lines = await ocr.recognize(canvas);
   if (stale()) return [];
   const plan = (list) => list
     .sort((a, b) => a.lines[0].y0 - b.lines[0].y0 || a.lines[0].x0 - b.lines[0].x0)
     .map((g) => planGroup(g, sampleColors(pixels, top, g.lines, Math.round(3 * pg.k)), pg.k, !!LANGS[tgt].rtl));
   // A line belongs to the tile whose core [y, y + h) holds its centre; the padding
   // only makes sure lines crossing a tile edge are read whole.
-  let groups = extractGroups(data, top, t.y, t.y + t.h, LANGS[src], { scale: up, sparse, bubbles: pg.bubbles });
-  if (sparse && ocr.rereadBubbles === 'missing' && job.onPlans) {
-    // The bubble passes only add groups here (they skip bubbles the page pass read), so
-    // what the page pass found can be handed over at once and the rest as each bubble is read.
+  const groups = extractGroups(lines, top, t.y, t.y + t.h, LANGS[src], { sparse, bubbles: pg.bubbles });
+  if (!sparse) return plan(groups);
+  if (job.onPlans) {
+    // Hand over what the page pass found at once, and the rest as each bubble is read.
     job.onPlans(plan(groups));
-    await rereadBubbles(job, pg, t, groups, (fresh) => job.onPlans(plan(fresh)));
+    await readMissedBubbles(job, pg, t, groups, (fresh) => job.onPlans(plan(fresh)));
     return [];
   }
-  if (sparse) groups = await rereadBubbles(job, pg, t, groups);
-  if (stale()) return [];
-  return plan(groups);
+  await readMissedBubbles(job, pg, t, groups, (fresh) => groups.push(...fresh));
+  return stale() ? [] : plan(groups);
 }
 
-// Each speech bubble gets an OCR pass of its own: cropped, cleaned of the artwork
-// around it and enlarged, comic lettering reads far better than in the full page.
-async function rereadBubbles({ ocr, src, stale }, pg, t, groups, onFresh = null) {
-  const score = (list) => list.reduce((sum, g) => sum + g.score, 0);
+// Speech bubbles the page-wide pass found nothing in get an OCR pass of their own: cropped,
+// cleaned of the artwork around them and enlarged, comic lettering reads far better.
+async function readMissedBubbles({ ocr, src, stale }, pg, t, groups, onFresh) {
+  const found = [...groups];
   for (const bb of pg.bubbles?.list ?? []) {
     const cy = (bb.y0 + bb.y1) / 2;
     if (!bb.text || cy < t.y || cy >= t.y + t.h) continue;
     if (stale()) break;
-    // What the page-wide pass found here (lines it failed to place in the bubble included).
-    const old = groups.filter((g) => g.bubble?.root === bb
-      || (!g.bubble && g.lines.every((l) => bubbleContains(bb, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2))));
-    if (ocr.rereadBubbles === 'missing' && old.length) continue;
-    const crop = bubbleCrop(pg.img, bb, old.length ? Math.max(...old.map((g) => g.lineH)) : 0);
-    const { data } = await ocr.recognize(crop.canvas);
+    // Lines the page-wide pass failed to place in the bubble count as well.
+    if (found.some((g) => g.bubble?.root === bb
+      || (!g.bubble && g.lines.every((l) => bubbleContains(bb, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2))))) continue;
+    const crop = bubbleCrop(pg.img, bb);
+    const lines = await ocr.recognize(crop.canvas);
     if (stale()) break;
-    const fresh = bubbleGroups(data, crop, bb, LANGS[src]);
-    if (score(fresh) > score(old)) {
-      groups = groups.filter((g) => !old.includes(g)).concat(fresh);
-      if (!old.length) onFresh?.(fresh);
-    }
+    const fresh = bubbleGroups(lines, crop, bb, LANGS[src]);
+    if (fresh.length) onFresh(fresh);
   }
-  return groups;
 }
 
 // ---------- translation of one block ----------
@@ -184,33 +169,31 @@ export async function translateText({ translator, detect, memo, src, tgt }, text
 /**
  * Translator + OCR engine + language detector, or null when `stale()` turns true.
  * `askTap(label)` is called when Chrome wants a tap before it downloads a language
- * pack; it resolves 'skip' to use the Opus-MT model instead.
+ * pack for its built-in translator; it resolves 'skip' to do without.
  */
-export async function loadEngines({ src, tgt, model, sparse, pending = null, parallel = false, stale, askTap, onPhase, onProgress }) {
+export async function loadEngines({ src, tgt, model, pending = null, parallel = false, stale, askTap, onPhase, onProgress }) {
   let translator = null;
   // `parallel`: the OCR engine downloads and starts while the translator loads (or waits for a tap).
   let ocrLoading = null;
   if (parallel) {
-    ocrLoading = getOcr(LANGS[src], { sparse, lite: LOW_END, onProgress });
+    ocrLoading = getOcr(LANGS[src], { lite: LOW_END, onProgress });
     ocrLoading.catch(() => {});
   }
   let taps = 0;
   while (!translator) {
     try {
-      translator = await (pending ?? getTranslator(src, tgt, taps > 1 ? 'opus' : model, onProgress));
+      translator = await (pending ?? getTranslator(src, tgt, model, onProgress));
     } catch (e) {
       pending = null;
-      if (e?.name !== 'NotAllowedError') throw e;
-      // Two taps that still do not allow it (e.g. the frame may not use the API): use the local model.
-      if (taps++ < 2) {
-        const answer = await askTap(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
-        if (answer === 'skip') taps = 3;
-      }
+      // Two taps that still do not allow it: e.g. the frame may not use the API.
+      if (e?.name !== 'NotAllowedError' || taps++ >= 2) throw e;
+      const answer = await askTap(`Download ${LANGS[src].name} → ${LANGS[tgt].name}`);
+      if (answer === 'skip') throw new Error("Chrome's language pack was not downloaded, and nothing else can translate here.");
     }
     if (stale()) return null;
   }
   onPhase?.('Loading OCR…');
-  const ocr = await (ocrLoading ?? getOcr(LANGS[src], { sparse, lite: LOW_END, onProgress }));
+  const ocr = await (ocrLoading ?? getOcr(LANGS[src], { lite: LOW_END, onProgress }));
   const detect = await getDetector();
   return stale() ? null : { translator, ocr, detect };
 }

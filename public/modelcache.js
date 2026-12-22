@@ -8,8 +8,17 @@
 // models in the two named caches below, so the engine reads and writes the same ones.
 // Where the call is missing or refused, nothing changes: models stay per site.
 export const OCR_CACHE = 'lens-ocr-v1'; // PaddleOCR (paddle-worker.js)
-export const MT_CACHE = 'transformers-cache'; // Transformers.js' own default name (translate-worker.js)
-export const HF = (repo, file) => `https://huggingface.co/${repo}/resolve/main/${file}`;
+export const MT_CACHE = 'lens-mt-v1'; // PLaMo (translate-worker.js)
+export const HF = (repo, file, revision = 'main') => `https://huggingface.co/${repo}/resolve/${revision}/${file}`;
+
+// PLaMo 3 Translate 0.8B, pinned. Preferred Networks publishes no browser build, so the weights
+// are a community ONNX conversion (4-bit, 16-bit floats); the vocabulary is the original's.
+const PLAMO_ONNX = ['chiro0318/plamo-3-translate-0.8b-onnx-webgpu', '8bfacd0680cc464ebba538454352d6d554095f4c'];
+export const PLAMO_FILES = {
+  graph: HF(PLAMO_ONNX[0], 'onnx/model_q4f16.onnx', PLAMO_ONNX[1]),
+  weights: HF(PLAMO_ONNX[0], 'onnx/model_q4f16.onnx_data', PLAMO_ONNX[1]),
+  vocab: HF('pfnet/plamo-3-translate-0.8b', 'tokenizer.jsonl', '81cf269eda669a128657aae7337fe6518eda772a'),
+};
 
 // ---------- main thread ----------
 let shared = null; // the app's CacheStorage, when the browser handed it over
@@ -100,8 +109,6 @@ export function acceptCachePort(port) {
   };
 }
 
-export const hasCacheBridge = () => !!bridge;
-
 const ask = (msg, transfer = []) => new Promise((resolve, reject) => {
   const id = ++seq;
   waiting.set(id, { resolve, reject });
@@ -109,7 +116,7 @@ const ask = (msg, transfer = []) => new Promise((resolve, reject) => {
 });
 
 /** A cache with match(url) and put(url, response): the shared one through the bridge, else the browser's own, else null. */
-export async function openModelCache(name) {
+async function openModelCache(name) {
   if (bridge) {
     return {
       async match(url) {
@@ -123,4 +130,35 @@ export async function openModelCache(name) {
     };
   }
   return self.caches ? caches.open(name).catch(() => null) : null;
+}
+
+/** A model file as an ArrayBuffer: downloaded once, then cached. onProgress({ file, loaded, total }) while it downloads. */
+export async function loadModelFile(name, url, onProgress) {
+  const get = async () => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`Couldn't download the model (HTTP ${r.status})`);
+    const total = Number(r.headers.get('content-length')) || 0;
+    let loaded = 0;
+    const counter = new TransformStream({
+      transform(chunk, out) {
+        loaded += chunk.length;
+        onProgress?.({ file: url, loaded, total });
+        out.enqueue(chunk);
+      },
+    });
+    return new Response(r.body.pipeThrough(counter));
+  };
+  const cache = await openModelCache(name);
+  if (cache) {
+    try {
+      // Straight into the cache, then read back: a half-finished download is never kept,
+      // and half a gigabyte is held in memory once instead of twice.
+      if (!(await cache.match(url))) await cache.put(url, await get());
+      const hit = await cache.match(url);
+      if (hit) return await hit.arrayBuffer();
+    } catch (e) {
+      console.warn('Model cache unavailable, downloading without it', e);
+    }
+  }
+  return (await get()).arrayBuffer();
 }

@@ -1,9 +1,10 @@
-import { LANGS, fromLangTag } from './languages.js';
-import { getTranslator } from './translator.js';
-import { releaseOcr, setOcrLogger } from './ocr.js';
+import { LANGS, canRead, fromLangTag } from './languages.js';
+import { getTranslator, releaseTranslator } from './translator.js';
+import { releaseOcr } from './ocr.js';
 import { mountGroup, paintGroup } from './paint.js';
 import { LOW_END, findBubbles, loadEngines, planTiles, readTile as readPageTile, translateText } from './pipeline.js';
 import { APP_ORIGIN, bookmarkletHref } from './bookmarklet-link.js';
+import { createTextLayer } from './live-text.js';
 import { browse, forgetSite, loadCookies, saveCookies, siteName } from './session.js';
 
 const $ = (id) => document.getElementById(id);
@@ -20,18 +21,14 @@ const PREFS_KEY = 'lens-translate';
 const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } })();
 srcSel.append(new Option('Auto-detect', 'auto'));
 for (const [code, l] of Object.entries(LANGS)) {
-  srcSel.append(new Option(l.name, code));
+  if (canRead(code)) srcSel.append(new Option(l.name, code));
   tgtSel.append(new Option(l.name, code));
 }
-if (LOW_END) {
-  const nllb = modelSel.querySelector('option[value="nllb"]');
-  nllb.disabled = true;
-  nllb.textContent = 'NLLB-200 · desktop only';
-}
+globalThis.caches?.delete('transformers-cache').catch(() => {}); // Opus-MT / NLLB-200 files of earlier versions: up to 1 GB
 srcSel.value = prefs.src ?? 'auto';
 tgtSel.value = prefs.tgt ?? fromLangTag(navigator.language) ?? 'en';
 qualSel.value = prefs.quality ?? '2';
-modelSel.value = LOW_END && prefs.model === 'nllb' ? 'auto' : (prefs.model ?? 'auto');
+modelSel.value = prefs.model ?? 'auto';
 for (const sel of [srcSel, tgtSel, qualSel, modelSel]) if (sel.selectedIndex < 0) sel.selectedIndex = sel === qualSel ? 1 : 0;
 // mode: 'live' | 'interact' | 'read' (read = translate a snapshot, taps peek at the original).
 const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ src: srcSel.value, tgt: tgtSel.value, quality: qualSel.value, model: modelSel.value, mode: prefs.mode }));
@@ -145,6 +142,8 @@ if (install) {
   }
 }
 
+const cantRead = (code) => `${LANGS[code].name} can only be translated into: no OCR model here reads its text.`;
+
 // Changing a language re-translates what's on screen without capturing the page again.
 const retranslate = () => {
   if (live && liveOpen) return void startLiveSession();
@@ -155,6 +154,7 @@ for (const sel of [srcSel, tgtSel, modelSel]) {
 }
 swapBtn.addEventListener('click', () => {
   if (srcSel.value === 'auto') return;
+  if (!canRead(tgtSel.value)) return void setStatus(cantRead(tgtSel.value), false);
   [srcSel.value, tgtSel.value] = [tgtSel.value, srcSel.value];
   savePrefs();
   retranslate();
@@ -302,6 +302,7 @@ pagesEl.addEventListener('click', (e) => {
 showOrig.addEventListener('change', () => {
   pagesEl.classList.toggle('off', showOrig.checked);
   for (const doc of liveDocs()) doc.documentElement.classList.toggle('lens-off', showOrig.checked);
+  session?.live?.text?.showOriginal(showOrig.checked);
   fab.textContent = showOrig.checked ? 'Show translation' : 'Show original';
   fab.classList.toggle('on', showOrig.checked);
 });
@@ -484,7 +485,7 @@ function newSession() {
   const s = {
     id, ready: false, working: false, tiles: [], queue: new Set(), blocks: 0, t0: performance.now(), notes: '',
     stale: () => id !== runId,
-    dispose() { this.io.disconnect(); this.queue.clear(); },
+    dispose() { this.io.disconnect(); this.queue.clear(); this.live?.text?.stop(); },
     update: () => {
       if (s.statusQueued) return;
       s.statusQueued = true;
@@ -614,7 +615,9 @@ function renderStatus(s) {
   const done = s.tiles.filter((t) => t.done).length;
   if (s.live) {
     const every = Number(scanSel.value) / 1000;
-    setStatus(`Live · ${s.blocks} blocks translated · checking for new pages every ${every}s${s.working ? ' · reading…' : ''}`, total ? done / total : 1);
+    const text = s.live.text.counts;
+    const all = total + text.total;
+    setStatus(`Live · ${s.blocks} blocks translated · checking for changes every ${every}s${s.working ? ' · reading images…' : text.done < text.total ? ' · translating text…' : ''}`, all ? (done + text.done) / all : 1);
     return;
   }
   const loading = s.pendingPages > 0 || view.pages.some((pg) => !pg.loaded && !pg.failed);
@@ -627,7 +630,7 @@ function renderStatus(s) {
     s.finished = true;
     const secs = ((performance.now() - s.t0) / 1000).toFixed(1);
     setStatus(`Done: ${s.blocks} blocks in ${secs}s${s.notes}. Tap a block to see the original.`, 1);
-    if (LOW_END) releaseOcr();
+    if (LOW_END) { releaseOcr(); releaseTranslator(); }
   }
 }
 
@@ -635,9 +638,10 @@ function renderStatus(s) {
 /** Translator + OCR engine + language detector for a session; false if it went stale. */
 // ---------- Live mode (self-hosted): browse the real site, translate as it changes ----------
 // The page is shown through the rewriting proxy (lib/proxy.js) in an iframe on our
-// origin, so the visitor uses it normally while we read its images. Every few
-// hundred ms we look for manga pages (large <img>/<canvas>) that are new or have
-// changed, and hand them to the same lazy OCR → translate → paint pipeline.
+// origin, so the visitor uses it normally while we read it. Every scan looks for pictures
+// (large <img>/<canvas>: manga pages, banners) that are new or have changed and hands them
+// to the same lazy OCR → translate → paint pipeline; the page's own text needs no OCR and
+// is translated in place (live-text.js).
 let live = false;
 let liveAvailable = false;
 let liveOpen = false; // a live page is showing
@@ -785,9 +789,9 @@ async function startLiveSession() {
   const picked = srcSel.value;
   const src = picked === 'auto' ? fromLangTag(doc.documentElement.lang) : picked;
   srcSel.classList.remove('attention');
-  if (!src || src === tgt) {
+  if (!canRead(src) || src === tgt) {
     srcSel.classList.add('attention');
-    setStatus(!src ? 'Live: pick the language of the manga under "From".' : `Live: the page says it's in ${LANGS[tgt].name}. If its images are in another language, pick it under "From".`, false);
+    setStatus(!src ? 'Live: pick the language of the page under "From".' : !canRead(src) ? cantRead(src) : `Live: the page says it's in ${LANGS[tgt].name}. If its text is in another language, pick it under "From".`, false);
     return;
   }
   const onModelProgress = (pr) => { if (!s.stale()) setStatus(`${pr.label} · ${Math.round(pr.progress * 100)}%`, pr.progress); };
@@ -797,6 +801,12 @@ async function startLiveSession() {
     if (!s.stale()) setStatus(e?.message ?? String(e), false, true);
     return;
   }
+  s.live.text = createTextLayer({
+    src, tgt,
+    translate: (text) => translateText(s, text),
+    onChange: () => { s.blocks++; s.update(); },
+  });
+  s.live.text.showOriginal(showOrig.checked);
   s.ready = true;
   startScanning(s);
 }
@@ -848,10 +858,11 @@ function scanLive(s) {
       const isImg = el.tagName === 'IMG';
       const w = isImg ? el.naturalWidth : el.width;
       const h = isImg ? el.naturalHeight : el.height;
-      if ((isImg && !el.complete) || w < 300 || h < 300) continue; // icons, avatars, ads
+      const banner = h >= 60 && w >= h * 3; // a headline or button drawn as a picture
+      if ((isImg && !el.complete) || w < 300 || (h < 300 && !banner)) continue; // icons, avatars, thumbnails
       if (isImg && !/^(data|blob):/.test(el.currentSrc) && !el.currentSrc.startsWith(`${location.origin}/`)) continue; // not proxied: pixels unreadable
       const r = el.getBoundingClientRect();
-      if (r.width < 150 || r.height < 150) continue;
+      if (r.width < 150 || r.height < (banner ? 25 : 150)) continue;
       const entry = s.live.entries.get(el);
       // Only what is on screen or about to be: a 150-image episode costs no more than a page.
       if (!entry && (r.bottom < -vh || r.top > vh * 2.5)) continue;
@@ -861,16 +872,17 @@ function scanLive(s) {
       const key = fingerprint(el);
       if (!key || (entry && entry.key === key)) continue;
       if (entry) dropEntry(s, el, entry);
-      addLiveImage(s, el, w, h, key, doc);
+      addLiveImage(s, el, w, h, key, doc, banner);
       budget--;
     }
+    s.live.text.scan(doc);
   }
   for (const [el, entry] of s.live.entries) if (!el.isConnected) dropEntry(s, el, entry);
   placeLayers(s);
   s.update();
 }
 
-function addLiveImage(s, el, w, h, key, doc) {
+function addLiveImage(s, el, w, h, key, doc, banner) {
   let source = el;
   if (el.tagName === 'CANVAS') {
     // Snapshot: the reader redraws its canvas when the page flips.
@@ -887,6 +899,7 @@ function addLiveImage(s, el, w, h, key, doc) {
   layer.append(inner);
   lensRoot(doc).append(layer);
   const pg = { frame: layer, page: inner, img: source, overlay: inner, w, h, dpr: 1, k: Math.max(1, w / 1000), loaded: true, failed: false };
+  if (banner) pg.bubbles = null; // big white letters would pass for speech bubbles
   s.live.entries.set(el, { key, src: el.currentSrc, pg, layer, tf: '' });
   addPage(s, pg); // placed by placeLayers() at the end of this scan, before the next paint
 }
@@ -952,7 +965,7 @@ async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProg
   s.tgt = tgt;
   s.sparse = sparse;
   const engines = await loadEngines({
-    src, tgt, model, sparse, pending, onProgress: onModelProgress,
+    src, tgt, model, pending, onProgress: onModelProgress,
     stale: s.stale,
     onPhase: (text) => setStatus(text, null),
     askTap: (label) => {
@@ -978,7 +991,7 @@ async function run(input) {
   const model = modelSel.value;
   const onModelProgress = (p) => { if (!s.stale()) setStatus(`${p.label} · ${Math.round(p.progress * 100)}%`, p.progress); };
   // Start the translator while we still hold the click's user activation
-  // (Chrome needs it to download a language pack).
+  // (Chrome needs it to download a language pack for its built-in translator).
   const early = picked !== 'auto' && picked !== tgt ? getTranslator(picked, tgt, model, onModelProgress) : null;
   early?.catch(() => {});
 
@@ -986,10 +999,6 @@ async function run(input) {
   actionBtn.hidden = true;
   engineEl.textContent = '';
   srcSel.classList.remove('attention');
-  setOcrLogger((m) => {
-    if (s.stale() || s.ready || !m.status || m.status === 'recognizing text') return;
-    setStatus(`OCR: ${m.status}…`, typeof m.progress === 'number' ? m.progress : null);
-  });
 
   try {
     let manifest = input.manifest;
@@ -1007,11 +1016,11 @@ async function run(input) {
     if (manifest.focus && interacting) openTypeDialog(manifest.focus);
 
     const src = picked === 'auto' ? fromLangTag(manifest.lang) : picked;
-    if (!src || src === tgt) {
+    if (!canRead(src) || src === tgt) {
       srcSel.classList.add('attention');
       setStatus(!src
         ? (manifest.kind === 'image' ? 'Pick the language of the text under "From".' : `Couldn't tell the page's language${manifest.lang ? ` ("${manifest.lang}")` : ''} — pick it under "From".`)
-        : `The page says it's in ${LANGS[tgt].name}. If the text (e.g. inside images) is in another language, pick it under "From".`, false);
+        : !canRead(src) ? cantRead(src) : `The page says it's in ${LANGS[tgt].name}. If the text (e.g. inside images) is in another language, pick it under "From".`, false);
       setBusy(false);
       return;
     }
