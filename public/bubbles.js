@@ -30,7 +30,8 @@ export function detectBubbles(img) {
   const f = Math.min(1, 1400 / W);
   const cw = Math.max(1, Math.round(W * f));
   const stripe = Math.max(1, Math.min(H, Math.floor(4_000_000 / W))); // source rows per pass
-  const canvas = document.createElement('canvas');
+  // OffscreenCanvas when running in bubble-worker.js.
+  const canvas = typeof document === 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
   canvas.width = cw;
   canvas.height = Math.max(1, Math.round(stripe * f));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });

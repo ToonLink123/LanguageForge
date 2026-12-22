@@ -37,12 +37,20 @@ tgtSel.value = prefs.tgt ?? fromLangTag(navigator.language) ?? 'en';
 qualSel.value = prefs.quality ?? '2';
 modelSel.value = LOW_END && prefs.model === 'nllb' ? 'auto' : (prefs.model ?? 'auto');
 for (const sel of [srcSel, tgtSel, qualSel, modelSel]) if (sel.selectedIndex < 0) sel.selectedIndex = sel === qualSel ? 1 : 0;
-const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ src: srcSel.value, tgt: tgtSel.value, quality: qualSel.value, model: modelSel.value }));
+// mode: 'live' | 'interact' | 'read' (read = translate a snapshot, taps peek at the original).
+const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ src: srcSel.value, tgt: tgtSel.value, quality: qualSel.value, model: modelSel.value, mode: prefs.mode }));
+const saveMode = () => {
+  prefs.mode = live ? 'live' : interacting ? 'interact' : 'read';
+  savePrefs();
+};
 qualSel.addEventListener('change', savePrefs);
+
+// MangaDex chapters (as lib/core.js accepts them, scheme optional) always use the direct image feed.
+const MANGADEX_URL = /^(?:https?:\/\/)?(?:www\.)?mangadex\.org\/chapter\/[0-9a-f-]{36}(?:\/\d+)?/i;
 
 // Changing a language re-translates what's on screen without capturing the page again.
 const retranslate = () => {
-  if (live) return void startLiveSession();
+  if (live && liveOpen) return void startLiveSession();
   if (view) run({ manifest: view.manifest });
 };
 for (const sel of [srcSel, tgtSel, modelSel]) {
@@ -173,7 +181,8 @@ function showManifest(manifest) {
   if (view?.manifest.local) for (const p of view.manifest.pages) URL.revokeObjectURL(p.src);
   view = { manifest, pages: manifest.pages.map((p, i) => createPage(p, i, manifest)) };
   pagesEl.replaceChildren(...view.pages.map((pg) => pg.frame));
-  pagesEl.classList.toggle('continuous', !!manifest.continuous); // one long page captured in pieces
+      pagesEl.classList.toggle('continuous', !!manifest.continuous); // one long page captured in pieces
+    updateInteractUi();
   empty.hidden = true;
   stage.hidden = false;
   fab.hidden = false;
@@ -190,7 +199,7 @@ function showManifest(manifest) {
 }
 
 pagesEl.addEventListener('click', (e) => {
-  if (interacting) return void clickPage(e);
+  if (interacting && view?.manifest.kind === 'screenshot') return void clickPage(e);
   e.target.closest('.tgroup')?.classList.toggle('peek');
 });
 showOrig.addEventListener('change', () => {
@@ -234,14 +243,15 @@ const captureParamsFor = () => {
 
 function updateInteractUi() {
   interactBtn.setAttribute('aria-pressed', String(interacting));
-  pagesEl.classList.toggle('interacting', interacting);
+  pagesEl.classList.toggle('interacting', interacting && view?.manifest.kind === 'screenshot'); // pages/images stay tappable
   backBtn.hidden = !interacting || !browse.history.length;
   forgetBtn.hidden = !interacting || !browse.url;
 }
 
 interactBtn.addEventListener('click', () => {
   interacting = !interacting;
-  if (interacting && live) { live = false; updateLiveUi(); stopLive(); }
+  if (interacting && live) { live = false; closeLive(); updateLiveUi(); }
+  saveMode();
   updateInteractUi();
   if (!interacting) return;
   const m = view?.manifest;
@@ -249,6 +259,9 @@ interactBtn.addEventListener('click', () => {
     // Re-render with pop-ups kept (they are removed for reading) so they can be clicked.
     if (!browse.url) Object.assign(browse, { url: m.url, actions: [], history: [], ...(m.width ? { width: m.width, mobile: m.mobile ? '1' : '0' } : captureParamsFor()) });
     run({ url: browse.url, raw: true, actions: browse.actions });
+  } else if (urlIn.value.trim()) {
+    Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
+    run({ url: urlIn.value.trim(), raw: true });
   } else {
     setStatus('Interactive mode: enter a URL, then tap the page to click links, buttons and pop-ups.', false);
   }
@@ -395,12 +408,58 @@ function newSession() {
   return s;
 }
 
-function addPage(s, pg) {
+// ---------- speech bubbles, found in a worker ----------
+let bubbleWorker = null;
+let bubbleWorkerBroken = false;
+let bubbleSeq = 0;
+const bubbleJobs = new Map();
+
+function getBubbleWorker() {
+  if (bubbleWorker) return bubbleWorker;
+  bubbleWorker = new Worker(new URL('./bubble-worker.js', import.meta.url), { type: 'module' });
+  bubbleWorker.onmessage = ({ data }) => {
+    const job = bubbleJobs.get(data.id);
+    bubbleJobs.delete(data.id);
+    if (data.error) job?.reject(new Error(data.error));
+    else job?.resolve(data.result);
+  };
+  bubbleWorker.onerror = (e) => {
+    bubbleWorkerBroken = true; // e.g. no module workers: detect on the main thread from now on
+    for (const job of bubbleJobs.values()) job.reject(new Error(e.message || 'Bubble worker failed'));
+    bubbleJobs.clear();
+    bubbleWorker = null;
+  };
+  return bubbleWorker;
+}
+
+/** Speech bubbles of a page image ({ s, w, h, map, list }), or null. */
+async function findBubbles(img) {
+  if (!bubbleWorkerBroken) {
+    try {
+      const bitmap = await createImageBitmap(img);
+      const id = ++bubbleSeq;
+      return await new Promise((resolve, reject) => {
+        bubbleJobs.set(id, { resolve, reject });
+        getBubbleWorker().postMessage({ id, bitmap }, [bitmap]);
+      });
+    } catch (e) {
+      console.warn('Bubble detection in a worker failed, using the main thread', e);
+    }
+  }
+  try { return detectBubbles(img); } catch { return null; }
+}
+
+async function addPage(s, pg) {
   if (pg.tiledFor === s.id) return;
   pg.tiledFor = s.id;
   // Speech bubbles are found on every page (web pages hold comics too: webtoons,
   // manga viewers); tiles are never cut through one.
-  pg.bubbles ??= detectBubbles(pg.img);
+  if (pg.bubbles === undefined) {
+    s.pendingPages = (s.pendingPages ?? 0) + 1;
+    pg.bubbles = await (pg.bubblesP ??= findBubbles(pg.img));
+    s.pendingPages--;
+    if (s.stale() || pg.dropped) return;
+  }
   const n = Math.ceil(pg.h / Math.round((s.sparse ? 1400 : 1000) * pg.k));
   const cuts = bubbleSafeCuts(pg.bubbles, pg.h, Math.ceil(pg.h / n));
   const pad = Math.round(80 * pg.k);
@@ -434,7 +493,7 @@ function nearest(queue) {
 async function pump(s) {
   if (s.working || !s.ready || s.stale() || !s.queue.size) return;
   s.working = true;
-  setBusy(true);
+  if (!s.live) setBusy(true); // Live sessions never end: keep the button for opening addresses
   s.update();
   let translating = Promise.resolve();
   try {
@@ -460,7 +519,7 @@ async function pump(s) {
     s.working = false;
     scan.remove();
     if (!s.stale()) {
-      setBusy(false);
+      if (!s.live) setBusy(false);
       s.update();
       if (s.queue.size) pump(s);
     }
@@ -561,7 +620,7 @@ function renderStatus(s) {
     setStatus(`Live · ${s.blocks} blocks translated · checking for new pages every ${every}s${s.working ? ' · reading…' : ''}`, total ? done / total : 1);
     return;
   }
-  const loading = view.pages.some((pg) => !pg.loaded && !pg.failed);
+  const loading = s.pendingPages > 0 || view.pages.some((pg) => !pg.loaded && !pg.failed);
   const frac = total ? done / total : 0;
   if (s.working) {
     setStatus(`Translating what's on screen… ${s.blocks} blocks`, frac);
@@ -584,10 +643,13 @@ function renderStatus(s) {
 // changed, and hand them to the same lazy OCR → translate → paint pipeline.
 let live = false;
 let liveAvailable = false;
+let liveOpen = false; // a live page is showing
 let scanTimer = 0;
-let layerLoop = 0;
+let placeTimer = 0;
+let docWatch = 0;
+let liveStartedFor = null; // the live document the current session reads
 
-fetch('/api/config').then((r) => r.json()).then((c) => { liveAvailable = !!c.proxy; }).catch(() => {});
+const configReady = fetch('/api/config').then((r) => r.json()).then((c) => { liveAvailable = !!c.proxy; }).catch(() => {});
 
 const proxied = (url) => {
   const u = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : `https://${url}`);
@@ -617,9 +679,20 @@ function liveDocs() {
 function updateLiveUi() {
   liveBtn.setAttribute('aria-pressed', String(live));
   scanSel.hidden = !live;
-  liveFrame.hidden = !live;
-  pagesEl.hidden = live;
-  if (live) { empty.hidden = true; stage.hidden = false; }
+  const showing = live && liveOpen;
+  liveFrame.hidden = !showing;
+  pagesEl.hidden = showing;
+}
+
+/** Leaves the live page (e.g. to show a dropped image). */
+function closeLive() {
+  if (!liveOpen) return;
+  stopLive();
+  liveOpen = false;
+  clearInterval(docWatch);
+  liveStartedFor = null;
+  liveFrame.removeAttribute('src');
+  updateLiveUi();
 }
 
 liveBtn.addEventListener('click', () => {
@@ -629,13 +702,17 @@ liveBtn.addEventListener('click', () => {
   }
   live = !live;
   if (live && interacting) { interacting = false; updateInteractUi(); }
-  updateLiveUi();
+  saveMode();
+  const url = urlIn.value.trim() || view?.manifest.url;
   if (!live) {
-    stopLive();
-    if (view) view.pages.forEach(layoutPage);
+    // Back to a translated snapshot of the page that was open.
+    const wasOpen = liveOpen;
+    closeLive();
+    if (wasOpen && url) run({ url });
+    else if (view) view.pages.forEach(layoutPage);
     return;
   }
-  const url = urlIn.value.trim() || view?.manifest.url;
+  updateLiveUi();
   if (url) openLive(url);
   else setStatus('Live mode: enter a URL and press Translate.', false);
 });
@@ -645,21 +722,43 @@ scanSel.addEventListener('change', () => {
 });
 
 function openLive(url) {
+  if (MANGADEX_URL.test(url)) { // an SPA the proxy can't load: use the direct image feed
+    history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
+    Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
+    return void run({ url });
+  }
   let target;
   try { target = proxied(url); } catch { return void setStatus('That does not look like a valid URL.', false, true); }
   history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
+  if (session && !session.live) cancel(); // a snapshot was being translated
   setStatus(`Opening ${url}…`, null);
+  liveOpen = true;
+  empty.hidden = true;
+  stage.hidden = false;
+  fab.hidden = false;
+  updateLiveUi();
   liveFrame.src = target;
+  // Start reading as soon as the page's HTML is in (DOMContentLoaded), not after
+  // every image has loaded; this also catches navigations inside the page.
+  clearInterval(docWatch);
+  docWatch = setInterval(checkLiveDoc, 250);
   liveFrame.scrollIntoView({ block: 'start' });
 }
 
 function stopLive() {
   clearInterval(scanTimer);
-  cancelAnimationFrame(layerLoop);
+  clearInterval(placeTimer);
   if (session?.live) cancel();
 }
 
-liveFrame.addEventListener('load', () => { if (live) startLiveSession(); });
+function checkLiveDoc() {
+  if (!live || !liveOpen) return;
+  let doc = null;
+  try { doc = liveFrame.contentDocument; } catch {}
+  if (doc ? doc === liveStartedFor || doc.readyState === 'loading' || !doc.URL.includes('/p/') : liveStartedFor === 'left') return;
+  startLiveSession();
+}
+liveFrame.addEventListener('load', checkLiveDoc);
 
 async function startLiveSession() {
   let doc = null;
@@ -668,6 +767,7 @@ async function startLiveSession() {
     doc = liveFrame.contentDocument;
     real = realUrl(liveFrame.contentWindow.location);
   } catch {}
+  liveStartedFor = doc ?? 'left';
   if (!doc?.documentElement) {
     setStatus('Live: that link left the proxy, so this page can\'t be read. Use Back in the page, or open the address again.', false);
     return;
@@ -678,6 +778,7 @@ async function startLiveSession() {
     pageLink.textContent = real;
     pageLink.href = real;
   }
+  if (session?.live) for (const entry of session.live.entries.values()) entry.layer.remove(); // language changed
   const s = newSession();
   s.live = { entries: new Map() };
   const tgt = tgtSel.value;
@@ -702,24 +803,18 @@ async function startLiveSession() {
 
 function startScanning(s) {
   clearInterval(scanTimer);
+  clearInterval(placeTimer);
   scanLive(s);
   scanTimer = setInterval(() => scanLive(s), Number(scanSel.value));
-  cancelAnimationFrame(layerLoop);
-  const follow = () => {
-    if (s.stale() || !live) return;
-    placeLayers(s);
-    layerLoop = requestAnimationFrame(follow);
-  };
-  follow();
+  // Content loading above an image moves it: catch up within half a second.
+  placeTimer = setInterval(() => placeLayers(s), 500);
 }
 
-const canvasProbe = document.createElement('canvas');
-canvasProbe.width = 16;
-canvasProbe.height = 16;
-const probeCtx = canvasProbe.getContext('2d', { willReadFrequently: true });
+let probeCtx = null;
 
 /** A cheap fingerprint of what an image/canvas shows; null if its pixels can't be read (cross-origin). */
 function fingerprint(el) {
+  probeCtx ??= Object.assign(document.createElement('canvas'), { width: 16, height: 16 }).getContext('2d', { willReadFrequently: true });
   try {
     probeCtx.clearRect(0, 0, 16, 16);
     probeCtx.drawImage(el, 0, 0, 16, 16);
@@ -728,6 +823,9 @@ function fingerprint(el) {
     for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0;
     return `${el.currentSrc ?? 'canvas'}#${h}`;
   } catch {
+    // A cross-origin picture (an ad in a script-written frame) taints a canvas for
+    // good, which would make every later read fail: start a fresh probe instead.
+    probeCtx = null;
     return null;
   }
 }
@@ -744,12 +842,14 @@ function scanLive(s) {
       link.dataset.lens = '';
       doc.head?.append(link);
       doc.documentElement.classList.toggle('lens-off', showOrig.checked);
+        watchLiveDoc(doc);
     }
     for (const el of doc.querySelectorAll('img, canvas')) {
       const isImg = el.tagName === 'IMG';
       const w = isImg ? el.naturalWidth : el.width;
       const h = isImg ? el.naturalHeight : el.height;
       if ((isImg && !el.complete) || w < 300 || h < 300) continue; // icons, avatars, ads
+      if (isImg && !/^(data|blob):/.test(el.currentSrc) && !el.currentSrc.startsWith(`${location.origin}/`)) continue; // not proxied: pixels unreadable
       const r = el.getBoundingClientRect();
       if (r.width < 150 || r.height < 150) continue;
       const entry = s.live.entries.get(el);
@@ -766,6 +866,7 @@ function scanLive(s) {
     }
   }
   for (const [el, entry] of s.live.entries) if (!el.isConnected) dropEntry(s, el, entry);
+  placeLayers(s);
   s.update();
 }
 
@@ -784,37 +885,66 @@ function addLiveImage(s, el, w, h, key, doc) {
   inner.className = 'lens-page';
   Object.assign(inner.style, { width: `${w}px`, height: `${h}px` });
   layer.append(inner);
-  doc.body.append(layer);
+  lensRoot(doc).append(layer);
   const pg = { frame: layer, page: inner, img: source, overlay: inner, w, h, dpr: 1, k: Math.max(1, w / 1000), loaded: true, failed: false };
-  s.live.entries.set(el, { key, src: el.currentSrc, pg, layer });
-  placeLayer(el, s.live.entries.get(el));
-  addPage(s, pg);
+  s.live.entries.set(el, { key, src: el.currentSrc, pg, layer, tf: '' });
+  addPage(s, pg); // placed by placeLayers() at the end of this scan, before the next paint
 }
 
 function dropEntry(s, el, entry) {
+  entry.pg.dropped = true;
   entry.layer.remove();
   s.live.entries.delete(el);
   s.tiles = s.tiles.filter((t) => t.pg !== entry.pg);
   for (const t of [...s.queue]) if (t.pg === entry.pg) s.queue.delete(t);
 }
 
-// Layers are position:fixed in the page and follow their image every frame.
-function placeLayer(el, entry) {
-  const r = el.getBoundingClientRect();
-  if (!r.width) { entry.layer.style.display = 'none'; return; }
-  entry.layer.style.display = '';
-  entry.layer.style.transform = `translate(${r.left}px, ${r.top}px) scale(${r.width / entry.pg.w})`;
+// Layers live in one #lens-root, absolutely positioned in document coordinates:
+// they scroll with the page on the compositor, so nothing of ours runs while the
+// visitor scrolls. They are re-placed after layout changes (timer), resizes and
+// scrolling inside nested scroll boxes.
+function lensRoot(doc) {
+  let root = doc.getElementById('lens-root');
+  if (!root) {
+    root = doc.createElement('div');
+    root.id = 'lens-root';
+    doc.documentElement.append(root);
+  }
+  return root;
 }
 
 function placeLayers(s) {
-  // Read every position first, then write: one layout pass per frame.
-  const rects = [];
-  for (const [el, entry] of s.live.entries) rects.push([entry, el.getBoundingClientRect(), el.ownerDocument.defaultView.innerHeight]);
-  for (const [entry, r, vh] of rects) {
-    const off = !r.width || r.bottom < -vh || r.top > vh * 2;
-    entry.layer.style.display = off ? 'none' : '';
-    if (!off) entry.layer.style.transform = `translate(${r.left}px, ${r.top}px) scale(${r.width / entry.pg.w})`;
+  if (s.stale() || !s.live) return;
+  // Read every position first, then write only what moved: at most one layout.
+  const roots = new Map();
+  const todo = [];
+  for (const [el, entry] of s.live.entries) {
+    const doc = el.ownerDocument;
+    if (!entry.layer.isConnected) lensRoot(doc).append(entry.layer); // the site rebuilt its <html>
+    if (!roots.has(doc)) roots.set(doc, lensRoot(doc).getBoundingClientRect());
+    todo.push([entry, el.getBoundingClientRect(), roots.get(doc)]);
   }
+  for (const [entry, r, rr] of todo) {
+    const tf = r.width ? `translate(${Math.round(r.left - rr.left)}px, ${Math.round(r.top - rr.top)}px) scale(${(r.width / entry.pg.w).toFixed(4)})` : 'none';
+    if (tf === entry.tf) continue;
+    entry.tf = tf;
+    entry.layer.style.display = r.width ? '' : 'none'; // hidden pages of page-flip readers
+    if (r.width) entry.layer.style.transform = tf;
+  }
+}
+
+/** Once per live document: re-place layers when something other than the page itself scrolls, or on resize. */
+function watchLiveDoc(doc) {
+  const win = doc.defaultView;
+  const kick = (e) => {
+    if (e.type === 'scroll' && (e.target === doc || e.target === doc.documentElement)) return; // layers ride along
+    const s = session;
+    if (!s?.live || s.placeQueued) return;
+    s.placeQueued = true;
+    win.requestAnimationFrame(() => { s.placeQueued = false; placeLayers(s); });
+  };
+  doc.addEventListener('scroll', kick, { capture: true, passive: true });
+  win.addEventListener('resize', kick, { passive: true });
 }
 
 async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProgress }) {
@@ -844,6 +974,7 @@ async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProg
 }
 
 async function run(input) {
+  closeLive();
   const s = newSession();
   const tgt = tgtSel.value;
   const picked = srcSel.value;
@@ -921,7 +1052,7 @@ form.addEventListener('submit', (e) => {
   history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
   if (live) return void openLive(url);
   Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
-  run({ url, raw: interacting });
+  run({ url, raw: interacting && !MANGADEX_URL.test(url) });
 });
 
 document.querySelectorAll('.examples button').forEach((b) => b.addEventListener('click', () => {
@@ -955,8 +1086,18 @@ window.addEventListener('drop', (e) => {
   if (f) run({ blob: f, name: f.name });
 });
 
+// People click through what they read (next page, age checks, logins), so an
+// interactive mode is the default: Live where this server can proxy sites,
+// Interact where it can't (Vercel). Turning both off is remembered.
 const initial = new URLSearchParams(location.search).get('url');
-if (initial) {
-  urlIn.value = initial;
-  run({ url: initial });
-}
+configReady.then(() => {
+  const mode = prefs.mode ?? 'live';
+  live = mode === 'live' && liveAvailable;
+  interacting = !live && mode !== 'read';
+  updateLiveUi();
+  updateInteractUi();
+  if (initial) {
+    urlIn.value = initial;
+    form.requestSubmit();
+  }
+});

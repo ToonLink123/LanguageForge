@@ -31,16 +31,18 @@ You can also **drop, paste or pick an image** (screenshots, manga, menus) instea
 
 ## Live mode (self-hosted only)
 
-Press **Live** and the site opens inside the app like on the Wayback Machine: it's the real page, so you scroll, click "next", pass age checks and log in normally. Every **Scan** interval (0.25–5 s, default 1 s) the app looks for manga pages that are new or have changed (large images, and canvases in page-flip readers) and translates them in place; layers follow the images as you scroll.
+**Live is the default mode** (turn it off with the **Live** button; the choice is remembered). The site opens inside the app like on the Wayback Machine: it's the real page, so you scroll, click "next", pass age checks and log in normally. Every **Scan** interval (0.25–5 s, default 1 s) the app looks for manga pages that are new or have changed (large images, and canvases in page-flip readers) and translates them in place; layers follow the images as you scroll.
 
 - It works through a rewriting proxy (`lib/proxy.js`): pages are served from `/p/<scheme>/<host>/<path>` with their links, images, scripts and styles rewritten to go through it, plus a small runtime (`public/proxy-rt.js`) for addresses built by scripts. That keeps the page on the app's origin, which is what lets the app read its images for OCR.
 - **Not available on Vercel**: Vercel's fair-use guidelines list proxies as never allowed, so the deployed site shows Interact mode instead. Run it with `npm start` (phone on the same Wi-Fi: `HOST=0.0.0.0 npm start`), or host it somewhere that permits proxies.
 - Works best on server-rendered sites (tested: Shonen Jump+, Naver Webtoon). Single-page apps that route by the address bar (MangaDex, LINE Webtoon's mobile viewer) may not load: read those with the normal mode.
+- Built to stay responsive on phones, since the site and the translator share one main thread: speech-bubble detection runs in a worker, translation layers are positioned once in page coordinates (they scroll with the page, no per-frame script), their text fitting is contained to the layer, and the scan animations run on the compositor.
+- Ads, trackers and social widgets (Google ads/analytics, Amazon, Criteo, Taboola, Facebook/Twitter widgets, …) are answered with an empty response by the proxy, which makes ad-heavy manga sites load and scroll much faster. `LIVE_BLOCK=0 npm start` turns this off.
 - Pages shown in Live mode run on the app's origin, so only open sites you trust there.
 
 ## Interactive mode (age checks, logins, "next page")
 
-Press **Interact**, then tap the rendered page: the tap is clicked on the real site and the result comes back translated. Tapping a text field opens a box to type into it (passwords are masked). **← Back** returns to the previous page; **Forget site** deletes what was saved for it.
+Where Live mode isn't available (Vercel), Interact is the default instead. Tap the rendered page: the tap is clicked on the real site and the result comes back translated. Tapping a text field opens a box to type into it (passwords are masked). **← Back** returns to the previous page; **Forget site** deletes what was saved for it.
 
 - The server keeps nothing between requests. This tab remembers the site's cookies (in `localStorage`, per site) and the steps taken on the current page, and sends them with each capture, where they're replayed on a fresh, private browser profile. Logins and age-check answers therefore stick, including in normal reading mode.
 - What you type passes through the renderer (your server or your Vercel deployment) to reach the site, like any proxy. Typed text is never stored; the site's session cookies are stored on your device only.
