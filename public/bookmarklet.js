@@ -473,6 +473,16 @@
     if (best) process(best);
   }
 
+  /** [top, bottom] of the part of the image on screen, in the image's own pixels; null when its top is visible (it is read from the top then). */
+  function focusOf(e) {
+    const r = boxOf(e.el, e.chain);
+    if (!r.height || r.top >= 0 || !e.h) return null;
+    const s = e.h / r.height;
+    const top = -r.top * s;
+    const bottom = (innerHeight - r.top) * s;
+    return bottom > top && top < e.h ? [Math.round(top), Math.round(Math.min(bottom, e.h))] : null;
+  }
+
   async function process(e) {
     const token = (e.token = {});
     active = e;
@@ -490,6 +500,7 @@
     render();
     let result = { code: 'cancel' };
     let via = 'page';
+    let mine = null;
     try {
       const bytes = await acquire(e);
       if (closed || e.token !== token) return;
@@ -497,16 +508,17 @@
       phase = 'Reading…';
       render();
       result = await new Promise((resolve) => {
-        cur = { id, resolve, via: 'page' };
+        cur = mine = { id, resolve, via: 'page' };
         armWatchdog();
-        port.postMessage({ type: 'image', id, src, tgt, ...bytes });
+        port.postMessage({ type: 'image', id, src, tgt, focus: focusOf(e), ...bytes });
       });
-      via = cur?.via ?? via;
+      via = mine.via ?? via;
     } catch (err) {
       result = { code: err?.unreadable ? 'unreadable' : 'engine', message: String(err?.message ?? err) };
     } finally {
-      clearTimeout(watchdog);
-      cur = null;
+      // Only this run's own job: an abandoned run (image removed or language changed
+      // while its bytes were loading) must not wipe the job of the image that followed.
+      if (mine && cur === mine) { clearTimeout(watchdog); cur = null; }
     }
     if (closed || e.token !== token) return;
     active = null;

@@ -9,6 +9,10 @@ export const APP_ORIGIN = 'https://languageforge.vercel.app';
 
 export function bookmarkletHref(origin = APP_ORIGIN) {
   const o = new URL(origin).origin;
-  const say = `This site blocks the bookmark. Paste a screenshot into ${new URL(o).host} instead.`;
-  return `javascript:void(window.__lens?__lens.close():(()=>{const f=()=>alert('${say}');try{const s=document.createElement('script');s.src='${o}/bookmarklet.js';s.onerror=f;document.documentElement.append(s)}catch{f()}})())`;
+  const host = new URL(o).host;
+  // A site's content-security-policy announces itself (securitypolicyviolation) just before the load fails:
+  // that is the only case where the site is surely to blame; otherwise the app could not be reached.
+  const blocked = `This site blocks the bookmark. Paste a screenshot into ${host} instead.`;
+  const down = `Could not load the bookmark from ${host}. Check your connection and try again; if the app is up and only this site fails, the site refuses the bookmark.`;
+  return `javascript:void(window.__lens?__lens.close():(()=>{let c=0;const d=document,h=e=>{if(String(e.blockedURI).startsWith('${o}'))c=1},u=()=>d.removeEventListener('securitypolicyviolation',h),f=()=>{u();alert(c?'${blocked}':'${down}')};try{const s=d.createElement('script');d.addEventListener('securitypolicyviolation',h);s.src='${o}/bookmarklet.js';s.onload=u;s.onerror=f;d.documentElement.append(s)}catch{c=1;f()}})())`;
 }

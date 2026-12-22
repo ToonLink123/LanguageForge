@@ -11,6 +11,7 @@ import { releaseTranslator, translatorCached } from './translator.js';
 import { canShareCaches, cachesShared, shareAppCaches, shareIfGranted, storageAccessState } from './modelcache.js';
 
 const TAP_WAIT = 45_000; // ms a strip waits for a tap before carrying on without it
+const SHARE_WAIT = 8_000; // the model-sharing offer holds everything up, so it waits less
 const MAX_BYTES = 40e6;
 const MAX_SIDE = 60000;
 const MAX_PIXELS = LOW_END ? 40e6 : 100e6;
@@ -36,10 +37,12 @@ const fail = (code, message) => Object.assign(new Error(message), { code });
 const isId = (v) => Number.isSafeInteger(v) && v >= 0;
 const isLang = (v) => typeof v === 'string' && Object.hasOwn(LANGS, v);
 const tag = (v) => (typeof v === 'string' ? v.slice(0, 40) : '');
+/** [top, bottom] in image px of what the visitor is looking at, or null. */
+const focusOf = (v) => (Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n)) ? [Math.max(0, v[0]), Math.max(0, v[1])].sort((a, b) => a - b) : null);
 
 // ---------- the one tap Chrome needs inside this frame ----------
 // The page makes the frame visible as a strip while this is open.
-function askTap(label, text = 'Chrome needs a language pack.', action = null) {
+function askTap(label, text = 'Chrome needs a language pack.', action = null, wait = TAP_WAIT) {
   $('stripText').textContent = text;
   $('tap').textContent = label;
   document.body.classList.add('tap');
@@ -60,7 +63,7 @@ function askTap(label, text = 'Chrome needs a language pack.', action = null) {
     // A visitor who ignores the strip is not left waiting: carry on as if they skipped.
     timer = setTimeout(() => {
       finish('skip');
-    }, TAP_WAIT);
+    }, wait);
   });
 }
 
@@ -124,6 +127,7 @@ async function offerSharing(job) {
     'Reuse',
     'Reuse models downloaded on other sites? Chrome will ask you to allow it.',
     () => { sharing = shareAppCaches(); },
+    SHARE_WAIT,
   );
   if (answer === 'tap') await sharing;
 }
@@ -196,7 +200,7 @@ async function runJob(job) {
     };
     const read = { ...eng, src: job.src, tgt: job.tgt, sparse: true, stale, onPlans: translate };
     const behind = [];
-    for (const tile of planTiles(pg.bubbles, pg.h, k, true, Math.round(700 * k))) {
+    for (const tile of planTiles(pg.bubbles, pg.h, k, true, Math.round(700 * k), job.focus)) {
       await behind.at(-2); // reading never runs more than a tile ahead of the translation
       if (stale()) return;
       post({ type: 'phase', text: 'Reading…' });
@@ -238,7 +242,7 @@ function onPage({ data: d }) {
       return post({ type: 'error', id: isId(d.id) ? d.id : -1, code: 'bad-request', message: 'Bad request.' });
     }
     if (queue.length >= MAX_QUEUE) return post({ type: 'error', id: d.id, code: 'busy', message: 'The engine is busy.' });
-    queue.push({ id: d.id, src: d.src, tgt: d.tgt, blob: okBlob ? d.blob : null, url: okUrl ? d.url : null, cancelled: false });
+    queue.push({ id: d.id, src: d.src, tgt: d.tgt, blob: okBlob ? d.blob : null, url: okUrl ? d.url : null, focus: focusOf(d.focus), cancelled: false });
     drain();
   } else if (d.type === 'cancel' && isId(d.id)) {
     for (const j of [current, ...queue]) if (j?.id === d.id) j.cancelled = true;

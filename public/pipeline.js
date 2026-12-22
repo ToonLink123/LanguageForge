@@ -68,18 +68,35 @@ export async function findBubbles(img) {
 }
 
 /** The tiles to read a page in: bands of the page that never cut through a bubble. */
-export function planTiles(bubbles, h, k, sparse, first = 0) {
+export function planTiles(bubbles, h, k, sparse, first = 0, focus = null) {
   const n = Math.ceil(h / Math.round((sparse ? 1400 : 1000) * k));
-  let cuts = bubbleSafeCuts(bubbles, h, Math.ceil(h / n));
-  // `first`: a shorter first tile (px), so the first lines are read and shown sooner.
-  if (first && cuts[1] > first * 1.6) {
-    const [, cut] = bubbleSafeCuts(bubbles, h, Math.round(first));
-    if (cut > 0 && cut < cuts[1] * 0.75) cuts = [0, cut, ...cuts.slice(1, -1).filter((c) => c - cut > (h / n) * 0.4), cuts.at(-1)];
+  const step = h / n;
+  let cuts = bubbleSafeCuts(bubbles, h, Math.ceil(step));
+  // `focus`: [top, bottom] of the part of the page the visitor is looking at (px).
+  const f0 = focus ? Math.min(h, Math.max(0, focus[0])) : 0;
+  const f1 = focus ? Math.min(h, Math.max(f0, focus[1])) : 0;
+  // `first`: a shorter first tile (px) where the reader is, so the first lines are read and shown sooner.
+  if (first) {
+    const fine = bubbleSafeCuts(bubbles, h, Math.round(first));
+    const i = Math.max(0, fine.findLastIndex((c) => c <= f0));
+    const a = fine[i];
+    const b = fine[i + 1] ?? h;
+    const c = cuts.findLastIndex((x) => x <= f0);
+    if ((cuts[c + 1] ?? h) - cuts[c] > (b - a) * 1.6) {
+      const keep = cuts.filter((x) => x === 0 || x === h || (Math.abs(x - a) > step * 0.4 && Math.abs(x - b) > step * 0.4));
+      cuts = [...new Set([...keep, a, b])].sort((p, q) => p - q);
+    }
   }
   const pad = Math.round(80 * k);
   const tiles = [];
   for (let i = 0; i < cuts.length - 1; i++) {
     if (cuts[i + 1] > cuts[i]) tiles.push({ y: cuts[i], h: cuts[i + 1] - cuts[i], pad });
+  }
+  if (focus) {
+    // The tile the reader is on first, then the ones nearest to the screen.
+    const gap = (t) => Math.max(0, t.y - f1, f0 - (t.y + t.h));
+    const at = (t) => (t.y <= f0 && f0 < t.y + t.h ? 0 : 1);
+    tiles.sort((p, q) => at(p) - at(q) || gap(p) - gap(q) || p.y - q.y);
   }
   return tiles;
 }
@@ -156,7 +173,8 @@ export function cleanOutput(out, src, lang) {
 export async function translateText({ translator, detect, memo, src, tgt }, text) {
   let out = memo.get(text);
   if (out === undefined) {
-    const already = detect && text.length >= 20 && fromLangTag(await detect(text).catch(() => null)) === tgt;
+    // Nothing to translate in "!!", "…", a page number or a lone sign: no model call.
+    const already = !/\p{L}/u.test(text) || (detect && text.length >= 20 && fromLangTag(await detect(text).catch(() => null)) === tgt);
     out = already ? '' : cleanOutput(String((await translator.translate(text)) ?? ''), text, LANGS[src]);
     memo.set(text, out);
   }
@@ -190,6 +208,8 @@ export async function loadEngines({ src, tgt, model, pending = null, parallel = 
     }
     if (stale()) return null;
   }
+  // The first call of a local model pays for compiling it: do that now, while the OCR engine loads.
+  if (/PLaMo/.test(translator.name)) translator.translate('a').catch(() => {});
   onPhase?.('Loading OCR…');
   const ocr = await (ocrLoading ?? getOcr(LANGS[src], { lite: LOW_END, onProgress }));
   const detect = await getDetector();
