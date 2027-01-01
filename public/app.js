@@ -638,7 +638,7 @@ let scanTimer = 0;
 let placeTimer = 0;
 let docWatch = 0;
 let liveStartedFor = null; // the live document the current session reads
-let liveAddress = ''; // the real address last shown for it
+let liveAddress = ''; // its real address, as last seen
 
 const configReady = fetch('/api/config').then((r) => r.json()).then((c) => { liveAvailable = !!c.proxy; }).catch(() => {});
 
@@ -736,9 +736,10 @@ function followAddress(doc) {
   const real = realUrl(doc.defaultView.location);
   if (!real) return;
   setTitle(doc.title || real);
-  if (real === liveAddress) return;
+  // Only within the site it came from: a page must not pass for another one.
+  if (real === liveAddress || !liveAddress || new URL(real).origin !== new URL(liveAddress).origin) return;
+  if (urlIn.value === liveAddress) urlIn.value = real; // else another address is being typed
   liveAddress = real;
-  if (document.activeElement !== urlIn) urlIn.value = real; // not while another address is being typed
 }
 
 function checkLiveDoc() {

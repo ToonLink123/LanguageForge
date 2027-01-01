@@ -34,6 +34,10 @@ const site = http.createServer(async (req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' });
     return res.end('{"html":"<a href=\\"/x\\">"}');
   }
+  if (req.url.startsWith('/to?')) {
+    res.writeHead(302, { location: decodeURIComponent(req.url.slice(4)) });
+    return res.end();
+  }
   res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': '__Host-s=1; Path=/; Secure' });
   res.end(JSON.stringify({ url: req.url, headers: req.headers, body: Buffer.concat(body).toString() }));
 });
@@ -66,6 +70,33 @@ test('a live page\'s requests arrive as the site expects them', async () => {
   assert.equal(headers.referer, 'https://www.site.test/page');
   assert.equal(headers['cf-connecting-ip'], undefined);
   assert.deepEqual(r.headers.getSetCookie(), [`lens-Host-s=1; Secure; Path=/p/http/127.0.0.1:${port}/`]);
+});
+
+test('a site sees its own address as the one to return to, and every other value as it was sent', async () => {
+  const ours = (path) => url(`/p/https/${path}`);
+  const seen = async (query, headers = { accept: 'text/html' }) => {
+    const r = await fetch(url(`/p/http/127.0.0.1:${port}/authorize?${query}`), { headers });
+    return (await r.json()).url.slice('/authorize?'.length);
+  };
+  const e = encodeURIComponent;
+  const back = ours('site.test/a?b=1&c=%20#d');
+  assert.equal(await seen(`x=%7e&redirect_uri=${e(back)}&y=a+b`), `x=%7e&redirect_uri=${e('https://site.test/a?b=1&c=%20#d')}&y=a+b`);
+  for (const query of [
+    `state=${e(back)}`,
+    `note=${e(`see ${back}`)}`,
+    `redirect_uri=${e(back.replace('localhost', 'elsewhere'))}`,
+    `redirect_uri=${ours('site.test/a+b')}`, // a+b means "a b" there
+    'redirect_uri=%E0%A4%A',
+    // Read as good.test, but leads to evil.test.
+    ...['/../', '/%2e%2e/', '\\..\\', '/x/../../', '/.\t./'].map((up) => `redirect_uri=${e(ours(`good.test${up}evil.test/cb`))}`),
+  ]) assert.equal(await seen(query), query);
+  // A script's own request may be signed.
+  assert.equal(await seen(`page=${e(back)}`, { accept: '*/*' }), `page=${e(back)}`);
+});
+
+test('a site that sends the visitor back to our address ends up at its page', async () => {
+  const r = await fetch(url(`/p/http/127.0.0.1:${port}/to?${encodeURIComponent(url('/p/https/site.test/page?a=1'))}`), { redirect: 'manual' });
+  assert.equal(r.headers.get('location'), '/p/https/site.test/page?a=1');
 });
 
 test('JSON sent as text/html stays as it is', async () => {
