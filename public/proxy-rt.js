@@ -51,6 +51,13 @@
       return value;
     }
   };
+  /** /p/https/site/x -> /x on that site's own pages, https://site/x elsewhere. */
+  const ownSpelling = (value) => {
+    const m = value?.match(/^\/p\/(https?)\/([^/]+)(\/.*)?$/);
+    if (!m) return value;
+    const origin = `${m[1]}://${m[2]}`;
+    return (origin === real.origin ? '' : origin) + (m[3] ?? '/');
+  };
   // As in lib/proxy.js: an address may contain commas.
   const toProxySrcset = (v) => String(v).replace(/([^\s,]\S*[^\s,]|[^\s,])(\s[^,]*)?(,|$)/g, (m, url, size = '', end) => toProxy(url) + size + end);
 
@@ -93,6 +100,16 @@
     if (url) location.assign(toProxy(url));
     return window;
   };
+  // location.href = 'https://…' can't be patched, but it can be called off and sent through the proxy.
+  // Sites that insist on their own host name ("not on site.com? go to site.com + location.pathname")
+  // are already where they want to be: those stay.
+  window.navigation?.addEventListener('navigate', (e) => {
+    const to = new URL(e.destination.url);
+    if (!e.cancelable || e.formData || e.downloadRequest != null || !/^https?:$/.test(to.protocol) || to.origin === location.origin) return;
+    e.preventDefault();
+    const target = PROXIED.test(to.pathname) ? to.pathname + to.search + to.hash : toProxy(to.href);
+    if (target !== location.pathname + location.search + location.hash) location[e.navigationType === 'replace' ? 'replace' : 'assign'](target);
+  });
   for (const fn of ['pushState', 'replaceState']) {
     const orig = history[fn];
     history[fn] = function (state, title, url) {
@@ -105,11 +122,11 @@
   const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
   Object.defineProperty(Document.prototype, 'cookie', {
     ...cookie,
-    get() { return cookie.get.call(this).replace(/(^|;\s*)lens-Host-/g, '$1__Host-'); },
+    get() { return cookie.get.call(this).replace(/(^|;\s*)lens-(Host)-/gi, '$1__$2-'); },
     set(value) {
       const [pair, ...attrs] = String(value).split(';');
       const kept = attrs.filter((a) => !/^\s*(domain|path|partitioned)\b/i.test(a));
-      cookie.set.call(this, [pair.replace(/^\s*__Host-/i, 'lens-Host-'), ...kept, ` Path=${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`].join(';'));
+      cookie.set.call(this, [pair.replace(/^\s*__(Host)-/i, 'lens-$1-'), ...kept, ` Path=${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`].join(';'));
     },
   });
 
@@ -137,6 +154,13 @@
     if (value !== given && looping(this, value)) return;
     return origSet.call(this, name, value);
   };
+  // Script loaders (Turbopack, in Next.js) tell their files apart by the src each was asked for with,
+  // and wait for ever when it reads /p/….
+  const origGet = Element.prototype.getAttribute;
+  HTMLScriptElement.prototype.getAttribute = function (name) {
+    const value = origGet.call(this, name);
+    return String(name).toLowerCase() === 'src' ? ownSpelling(value) : value;
+  };
   const patch = (Cls, prop, fix = toProxy) => {
     const d = Cls && Object.getOwnPropertyDescriptor(Cls.prototype, prop);
     if (!d?.set) return;
@@ -163,7 +187,7 @@
   const fixNode = (el) => {
     if (!(el instanceof Element)) return;
     for (const a of ['src', 'href', 'action', 'poster', 'data-src']) {
-      const v = el.getAttribute(a);
+      const v = origGet.call(el, a);
       if (v && !(a === 'href' && v.startsWith('#'))) {
         const p = toProxy(v);
         if (p !== v) origSet.call(el, a, p);

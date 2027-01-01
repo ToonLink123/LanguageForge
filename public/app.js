@@ -638,6 +638,7 @@ let scanTimer = 0;
 let placeTimer = 0;
 let docWatch = 0;
 let liveStartedFor = null; // the live document the current session reads
+let liveAddress = ''; // the real address last shown for it
 
 const configReady = fetch('/api/config').then((r) => r.json()).then((c) => { liveAvailable = !!c.proxy; }).catch(() => {});
 
@@ -730,11 +731,22 @@ function stopLive() {
   if (session?.live) cancel();
 }
 
+/** Single-page sites go to another page without loading a document: Interact and Read must open that one. */
+function followAddress(doc) {
+  const real = realUrl(doc.defaultView.location);
+  if (!real) return;
+  setTitle(doc.title || real);
+  if (real === liveAddress) return;
+  liveAddress = real;
+  if (document.activeElement !== urlIn) urlIn.value = real; // not while another address is being typed
+}
+
 function checkLiveDoc() {
   if (!live || !liveOpen) return;
   let doc = null;
   try { doc = liveFrame.contentDocument; } catch {}
-  if (doc ? doc === liveStartedFor || doc.readyState === 'loading' || !doc.URL.includes('/p/') : liveStartedFor === 'left') return;
+  if (doc && doc === liveStartedFor) return void followAddress(doc);
+  if (doc ? doc.readyState === 'loading' || !doc.URL.includes('/p/') : liveStartedFor === 'left') return;
   startLiveSession();
 }
 liveFrame.addEventListener('load', checkLiveDoc);
@@ -754,7 +766,7 @@ async function startLiveSession() {
     return;
   }
   if (real) {
-    urlIn.value = real;
+    liveAddress = urlIn.value = real;
     setTitle(doc.title || real);
   }
   if (session?.live) for (const entry of session.live.entries.values()) entry.layer.remove(); // language changed
