@@ -145,7 +145,7 @@ test('a page request to a host with a semicolon or comma never reaches the netwo
 
 test('a WebSocket to a host with a semicolon is refused before the network', async () => {
   for (const host of ['good.test;.evil.test', 'good%3B.evil.test']) {
-    const res = await handshake(app.port, `/p/http/${host}/socket`);
+    const res = await handshake(app.live, `/p/http/${host}/socket`);
     assert.equal(res.status, 404, host);
     res.socket?.destroy();
   }
