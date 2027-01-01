@@ -297,7 +297,7 @@ test('an address with two slashes after our origin stays on the site', options, 
 
 test('an endless loop through the full address stops even when the page is slow', options, async () => {
   const page = await browser.newPage();
-  await page.goto(live('/slow-full'), { waitUntil: 'domcontentloaded' }).catch(() => {});
+  await page.goto(live('/slow-full'), { waitUntil: 'domcontentloaded', timeout: 3000 }).catch(() => {});
   const until = Date.now() + 24_000;
   while (Date.now() < until) await new Promise((r) => setTimeout(r, 500));
   const loads = visits.filter((v) => v.startsWith('/slow-full')).length;
