@@ -665,13 +665,15 @@ const configReady = fetch('/api/config').then((r) => r.json())
 
 const liveFrame = createLiveFrame(stage, {
   page: startLiveSession,
-  address(url, title) { // a single-page site went to another page without loading one
+  address(url, title, lang) { // a single-page site went to another page without loading one
     if (!url || !liveOpen) return;
     setTitle(title || url);
+    if (livePage) { livePage.title = title; if (lang) livePage.lang = lang; }
     // Only within the site it came from: a page must not pass for another one.
     if (url === liveAddress || !liveAddress) return;
     try { if (new URL(url).origin !== new URL(liveAddress).origin) return; } catch { return; }
     if (urlIn.value === liveAddress) urlIn.value = url; // else another address is being typed
+    if (livePage) livePage.url = url;
     liveAddress = url;
   },
   state: (state) => { if (session?.live && session.ready && !session.error) renderLive(session, state); },
@@ -737,11 +739,12 @@ function renderLive(s, { reading, translating, blocks, done, total }) {
 /** The frame shows a new page (or the language changed): translate it. */
 async function startLiveSession(page) {
   if (!page || !live || !liveOpen) return;
+  const samePage = page === livePage; // the language changed under the page already showing
   livePage = page;
   if (page.botCheck) return void showBotCheck(page.url || urlIn.value); // our proxy's own page for a bot check
   hideBotCheck();
   if (page.left) return void setStatus('That link left Live mode. Go back, or open the address again.', false);
-  if (page.url) {
+  if (page.url && !samePage) {
     liveAddress = urlIn.value = page.url;
     setTitle(page.title || page.url);
   }

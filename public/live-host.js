@@ -89,7 +89,7 @@ export function createLiveFrame(box, on) {
   function onMessage(d) {
     if (!d || typeof d !== 'object') return;
     if (d.type === 'opening') return clearTimeout(timer);
-    if (d.type === 'address') return on.address(address(d.url), text(d.title, 300));
+    if (d.type === 'address') return on.address(address(d.url), text(d.title, 300), text(d.lang, 40));
     if (d.type === 'page' && isId(d.page)) {
       endPass();
       return on.page({ page: d.page, left: !!d.left, url: address(d.url), title: text(d.title, 300), lang: text(d.lang, 40), still: !!d.still, botCheck: !!d.botCheck });

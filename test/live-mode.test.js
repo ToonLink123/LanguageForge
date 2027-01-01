@@ -20,6 +20,8 @@ const PAGES = {
   '/worker': html('worker', `<p id="out">-</p><script>new Worker('/worker.js').onmessage = (e) => { document.getElementById('out').textContent += e.data; };</script>`),
   '/dialog': html('dialog', '<p id="d">-</p><script>document.getElementById("d").textContent = confirm("ok?")</script>'),
   '/store': html('store', '<p id="s">-</p><script>document.getElementById("s").textContent = localStorage.visits = Number(localStorage.visits ?? 0) + 1</script>'),
+  '/spa': html('spa', '<p id="s">こんにちは世界</p><script>setTimeout(() => history.pushState({}, "", "/spa/article"), 500)</script>'),
+  '/late-lang': '<!doctype html><html><title>late</title><body><p id="l">こんにちは世界</p><script>setTimeout(() => { document.documentElement.lang = "ja"; }, 600)</script></body></html>',
 };
 const site = http.createServer((req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
@@ -27,6 +29,10 @@ const site = http.createServer((req, res) => {
   if (pathname === '/picture.svg') { res.writeHead(200, { 'content-type': 'image/svg+xml' }); return res.end(PICTURE); }
   if (pathname === '/worker.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end("'use strict'; fetch('/data').then((r) => r.text()).then(postMessage)"); }
   if (pathname === '/data') return res.end('data');
+  if (pathname === '/slow') return void setTimeout(() => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(html('slow', '<p id="sl">ゆっくり</p>'));
+  }, 1500);
   if (pathname === '/session') { res.writeHead(303, { location: '/account', 'set-cookie': ['user=ted; Path=/; HttpOnly; SameSite=Lax', 'csrf=x; Path=/; SameSite=Strict'] }); return res.end(); }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(pathname === '/account' ? html('account', `<p id="who">${user ?? 'nobody'}</p>`) : PAGES[pathname] ?? '');
@@ -116,4 +122,58 @@ live('switching to Interact captures the page that is open', '/', async (page, f
   await page.click('#live');
   await shows(await liveFrame(page, `${origin}/`), '#a', 'EN(こんにちは世界)');
   await sleep(0);
+});
+
+const typeAddress = async (page, url) => {
+  await page.click('#url');
+  await page.evaluate(() => document.getElementById('url').select());
+  await page.keyboard.type(url);
+  await page.keyboard.press('Enter');
+};
+
+live('a typed address keeps the frame history, so Back returns to the page before', '/', async (page, frame) => {
+  await shows(frame, '#a', 'EN(こんにちは世界)');
+  await typeAddress(page, `${origin}/second`);
+  const second = await liveFrame(page, `${origin}/second`);
+  await shows(second, '#b', 'EN(二番目のページ)');
+  await page.evaluate(() => history.back());
+  const back = await liveFrame(page, `${origin}/`);
+  await shows(back, '#a', 'EN(こんにちは世界)');
+  assert.equal(await page.$eval('#url', (e) => e.value), `${origin}/`);
+});
+
+live('a typed address still loading says Loading, not that the link left Live', '/', async (page, frame) => {
+  await shows(frame, '#a', 'EN(こんにちは世界)');
+  await typeAddress(page, `${origin}/slow`);
+  await sleep(400);
+  assert.equal(await page.$eval('#status', (e) => e.textContent), 'Loading…');
+  const slow = await liveFrame(page, `${origin}/slow`);
+  await shows(slow, '#sl', 'EN(ゆっくり)');
+});
+
+live('changing language keeps the address of a page that moved without loading', '/spa', async (page, frame) => {
+  await shows(frame, '#s', 'EN(こんにちは世界)');
+  const moved = await liveFrame(page, `${origin}/spa/article`);
+  await until(() => page.$eval('#url', (e) => e.value.endsWith('/spa/article')), 'address field');
+  await page.select('#tgt', 'fr');
+  await shows(moved, '#s', 'FR(こんにちは世界)');
+  assert.equal(await page.$eval('#url', (e) => e.value), `${origin}/spa/article`);
+  const asked = page.waitForRequest((r) => r.url().endsWith('/api/capture'));
+  await page.click('#interact');
+  assert.equal(JSON.parse((await asked).postData()).url, `${origin}/spa/article`);
+});
+
+live('a page that sets its language late is translated after a language change', '/late-lang', async (page, frame) => {
+  await sleep(1500); // it sets lang="ja" 600 ms after loading
+  await page.select('#tgt', 'fr');
+  await shows(frame, '#l', 'FR(こんにちは世界)');
+}, { src: 'auto' });
+
+test('Live opens when the app is opened at 127.0.0.1 as well as localhost', { skip: !findBrowser() && 'no browser', timeout: 60_000 }, async () => {
+  const at = { ...app, url: `http://127.0.0.1:${app.port}` };
+  const page = await appPage(chrome.browser, at);
+  try {
+    const frame = await openLive(page, at, `${origin}/`);
+    await shows(frame, '#a', 'EN(こんにちは世界)');
+  } finally { await page.close(); }
 });

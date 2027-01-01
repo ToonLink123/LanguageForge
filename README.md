@@ -33,12 +33,12 @@ Only what is near the screen is read and translated. Changing a language doesn't
 - Vercel's fair-use guidelines ban proxies, so the deployed site has no Live mode.
 - Single-page apps that route by the address bar may not load: use another mode.
 - Bot checks can't be passed through the proxy: use the bookmark.
-- WebSockets and other connections a page opens go through the server, web workers and blank frames included: the browser enforces it with a policy on every Live response.
+- WebSockets and the requests a page's scripts make (fetch, XHR, beacons, events) go through the server, web workers and blank frames included: the browser enforces that with a policy on every Live response. Images, scripts, frames and forms still load from other sites directly, as before.
 - Ads and trackers are answered with an empty response. `LIVE_BLOCK=0` turns that off.
 - PDFs opened in Live download instead of showing: the browser shows no PDF in the sandboxed frame.
 - Live pages run on an origin of their own, a second port on the same host name (the startup line says which). A site opened in Live can't reach the app, its window or the logins Interact saved.
 - Sites opened in Live can still read **each other's** Live data, so don't sign in to anything sensitive there. A hostile page in Live can also read non-HttpOnly cookies of other programs on localhost through a blank frame.
-- After a page that hangs, opening another takes about 12 s, with a message.
+- After a page that hangs, opening another takes about 12 s, with a message (Chrome and Edge only: in Firefox an endless script still freezes the app).
 
 **Interact** (default on Vercel) shows a snapshot; taps are clicked on the real site, and tapping a text field lets you type. Each tap renders the page again, which takes a few seconds.
 

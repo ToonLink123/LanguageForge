@@ -162,7 +162,8 @@
     if (e.destination.sameDocument) return;
     const to = new URL(e.destination.url);
     if (self && to.href === self) { self = ''; return; }
-    const asked = e.userInitiated || navigator.userActivation?.isActive;
+    let asked = e.userInitiated || navigator.userActivation?.isActive;
+    if (window.__lensAsked) { window.__lensAsked = false; asked = true; } // the visitor typed the address in the app
     const elapsed = performance.now() - started;
     if (asked || (moves < MOVES && elapsed > WITHIN)) moves = 0;
     if (asked || (rels < MOVES && elapsed > SLOW)) rels = 0;

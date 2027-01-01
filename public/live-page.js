@@ -51,13 +51,16 @@ function liveDocs() {
 }
 
 // ---------- which page is showing ----------
-/** Single-page sites go to another page without loading a document: the app must show and capture that one. */
+/** Single-page sites go to another page (or change their language) without loading a document. */
 function followAddress(doc) {
   let url = null;
   try { url = realUrl(doc.defaultView.location); } catch {}
-  if (!url || `${url} ${doc.title}` === shownAs) return;
-  shownAs = `${url} ${doc.title}`;
-  tell({ type: 'address', url, title: doc.title });
+  if (!url) return;
+  const lang = doc.documentElement?.getAttribute('lang') ?? '';
+  const seen = `${url} ${doc.title} ${lang}`;
+  if (seen === shownAs) return;
+  shownAs = seen;
+  tell({ type: 'address', url, title: doc.title, lang });
 }
 
 /** Tells the app about a new page as soon as its HTML is in, not after every image has loaded. */
@@ -72,11 +75,13 @@ function checkPage() {
   const html = doc?.documentElement;
   let url = null;
   try { url = html ? loadedUrl(site.contentWindow) : null; } catch {}
+  const lang = html?.getAttribute('lang') ?? '';
   tell({
-    type: 'page', page: ++pageNo, left: !html, url, title: doc?.title ?? '', lang: html?.lang ?? '',
+    type: 'page', page: ++pageNo, left: !html, url, title: doc?.title ?? '', lang,
     still: !!html && 'lensStill' in html.dataset, // see proxy-rt.js
     botCheck: !!html?.hasAttribute('data-lens-botcheck'),
   });
+  if (url) shownAs = `${url} ${doc?.title ?? ''} ${lang}`;
 }
 site.addEventListener('load', checkPage);
 setInterval(checkPage, 250);
@@ -339,16 +344,9 @@ const HANDLERS = {
   open({ url }) {
     tell({ type: 'opening' });
     stop();
-    // A fresh frame: the last page gets no say in the move (its runtime could block it), and the
-    // move counts start again.
-    const next = document.createElement('iframe');
-    next.id = 'site';
-    next.title = site.title;
-    next.addEventListener('load', checkPage);
-    site.replaceWith(next);
-    site = next;
-    shownDoc = null;
-    shownAs = '';
+    // The visitor typed this address: the page's runtime must let the move pass and start its
+    // move counts again. The frame stays, so Back and the "Leave site?" question still work.
+    try { site.contentWindow.__lensAsked = true; } catch {}
     site.src = proxied(url);
   },
   start,
