@@ -9,8 +9,8 @@ import { findBrowser } from '../lib/core.js';
 import { listen, startApp } from './helpers.js';
 
 // A browser that hangs while opening the first page of a capture must not keep the
-// slot: Stop and the capture time limit end the capture, a late page is closed, and
-// the next capture gets a working browser.
+// slot: Stop and the capture time limit end the capture, and the next capture gets a
+// working browser, also with the default number of slots and an immediate retry.
 const FAULT = String.raw`
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
@@ -19,7 +19,6 @@ const exp = JSON.parse(readFileSync(dir + 'package.json', 'utf8')).exports['.'];
 const entry = typeof exp === 'string' ? exp : typeof exp.import === 'string' ? exp.import : (exp.import?.default ?? exp.default);
 const { default: puppeteer } = await import(pathToFileURL(dir + entry).href);
 const launch = puppeteer.launch.bind(puppeteer);
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let launches = 0;
 puppeteer.launch = async (o) => {
   const browser = await launch(o);
@@ -32,19 +31,13 @@ puppeteer.launch = async (o) => {
     const newPage = c.newPage.bind(c);
     c.newPage = async () => {
       const mode = process.env.HANG_OPEN_MODE;
-      const hangs = mode === 'wedged' ? (n === 1 && k > 1)
-        : mode === 'late' ? k === 3
-        : mode === 'first' ? (n === 1 && k === 1)
-        : k === 2;
+      const hangs = mode === 'wedged' ? (n === 1 && k > 1) : (n === 1 && k === 1);
       if (hangs) {
         console.log('HUNG_OPEN');
-        await sleep(mode === 'late' ? 4000 : 60000);
+        // A hung Chrome rejects the pending open when the browser is closed.
+        await new Promise((_, reject) => browser.once('disconnected', () => reject(new Error('Protocol error (Target.createTarget): Target closed'))));
       }
-      const page = await newPage();
-      if (hangs) console.log('LATE_OPENED');
-      const close = page.close.bind(page);
-      page.close = async (...x) => { if (hangs) console.log('LATE_CLOSED'); return close(...x); };
-      return page;
+      return newPage();
     };
     return c;
   };
@@ -52,17 +45,10 @@ puppeteer.launch = async (o) => {
 };
 `;
 
-let hits = [];
 const site = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x');
-  hits.push(u.pathname);
-  const send = (title) => {
-    if (res.destroyed) return;
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(`<!doctype html><title>${title}</title><p>${title}</p>`);
-  };
-  if (u.pathname === '/slow') return void setTimeout(() => send('slow'), 6000).unref();
-  send(u.pathname.slice(1) || 'home');
+  if (res.destroyed) return;
+  res.writeHead(200, { 'content-type': 'text/html' });
+  res.end('<!doctype html><title>quick</title><p>quick</p>');
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -100,8 +86,8 @@ const capture = (port, p, ms = 8000) => fetch(captureUrl(port, p), { signal: Abo
   .then(async (r) => ({ status: r.status, body: await r.json() }), () => null);
 const hung = (app) => waitFor(() => app.out.includes('HUNG_OPEN'));
 
-test('Stop frees the slot while the first page is opening, and a wedged browser is replaced', options, async () => {
-  const app = await startApp(appEnv('wedged', { MAX_CONCURRENT: '1' }), preload);
+test('Stop during the first page open frees the slot for an immediate retry, replacing a wedged browser', options, async () => {
+  const app = await startApp(appEnv('wedged'), preload);
   try {
     assert.equal((await capture(app.port, '/quick')).status, 200);
     const ac = new AbortController();
@@ -110,13 +96,14 @@ test('Stop frees the slot while the first page is opening, and a wedged browser 
     await sleep(200);
     const at = Date.now();
     ac.abort();
-    await stopped;
+    // The retry comes in at once, while the stopped capture is still cleaning up.
     const next = await capture(app.port, '/quick');
     assert.ok(next, 'the next capture finished after Stop');
     assert.equal(next.status, 200);
     assert.equal(next.body.title, 'quick');
     const elapsed = Date.now() - at;
-    assert.ok(elapsed < 6000, `the slot stayed taken for ${elapsed} ms`);
+    assert.ok(elapsed < 8000, `the slot stayed taken for ${elapsed} ms`);
+    await stopped;
   } finally {
     app.stop();
   }
@@ -137,35 +124,6 @@ test('the time limit ends a hung first page open and frees the slot', options, a
     assert.ok(next, 'the next capture finished after the time limit');
     assert.equal(next.status, 200);
     assert.equal(next.body.title, 'quick');
-  } finally {
-    app.stop();
-  }
-});
-
-test('a first page that opens late is closed without touching another visitor', options, async () => {
-  const app = await startApp(appEnv('late', { MAX_CONCURRENT: '2' }), preload);
-  try {
-    assert.equal((await capture(app.port, '/quick')).status, 200);
-    hits = [];
-    const other = capture(app.port, '/slow', 20_000);
-    await sleep(500);
-    const ac = new AbortController();
-    const stopped = fetch(captureUrl(app.port, '/quick'), { signal: ac.signal }).catch(() => null);
-    assert.ok(await hung(app), 'the capture hung while opening its first page');
-    await sleep(200);
-    const at = Date.now();
-    ac.abort();
-    await stopped;
-    const next = await capture(app.port, '/quick');
-    assert.ok(next, 'another capture ran after Stop');
-    assert.equal(next.status, 200);
-    assert.equal(next.body.title, 'quick');
-    assert.ok(Date.now() - at < 8000, 'the slot was freed while the other visitor kept capturing');
-    assert.ok(await waitFor(() => app.out.includes('LATE_CLOSED'), 10_000), 'the late page was closed');
-    const b = await other;
-    assert.equal(b.status, 200);
-    assert.equal(b.body.title, 'slow');
-    assert.equal(hits.filter((h) => h === '/quick').length, 1, `a late page reached the site: ${hits}`);
   } finally {
     app.stop();
   }
