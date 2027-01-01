@@ -65,14 +65,14 @@ test('the capture browser\'s connections refuse private addresses', async () => 
 
 test('a live page\'s WebSocket reaches the site as if opened there', async () => {
   const path = `/p/http/127.0.0.1:${port}/chat?x=1&__lens_origin=${encodeURIComponent('https://site.test')}`;
-  const { status, headers, socket } = await handshake(open.port, path, { cookie: 'sid=1', 'sec-websocket-protocol': 'v1' });
+  const { status, headers, socket } = await handshake(open.port, path, { cookie: 'other=2; lens_live_sid=1', 'sec-websocket-protocol': 'v1' });
   assert.equal(status, 101);
   assert.equal(seen.url, '/chat?x=1');
   assert.equal(seen.headers.origin, 'https://site.test');
   assert.equal(seen.headers.host, `127.0.0.1:${port}`);
   assert.equal(seen.headers.cookie, 'sid=1');
   assert.equal(seen.headers['sec-websocket-protocol'], 'v1');
-  assert.deepEqual(headers['set-cookie'], [`a=1; Path=/p/http/127.0.0.1:${port}/`]);
+  assert.deepEqual(headers['set-cookie'], [`lens_live_a=1; Path=/p/http/127.0.0.1:${port}/`]);
   socket.write('ping');
   assert.equal(String((await once(socket, 'data'))[0]), 'ping');
   socket.destroy();
