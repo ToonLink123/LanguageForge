@@ -11,7 +11,9 @@ const PAGES = {
 };
 const TABS = {
   '/alert-tab': '<script>window.open("/alert")</script>',
-  '/busy-tab': '<script>window.open("/busy")</script>',
+  '/busy-tab': '<script>window.open("/busy-late")</script>',
+  '/busy-late': '<script>setTimeout(() => { while (true); }, 300)</script>',
+  '/plain-tab': '<script>window.open("/normal")</script>',
 };
 const loads = {};
 const site = http.createServer((req, res) => {
@@ -41,7 +43,7 @@ test('pages whose scripts never stop are captured all the same', { skip: !findBr
   assert.ok(loads['/reload'] < 15, `${loads['/reload']} loads`);
 });
 
-test('a tab the page opens that alerts or loops does not hold the capture', { skip: !findBrowser() && 'no browser', timeout: 60_000 }, async () => {
+test('a tab the page opens that alerts, loops or is an ordinary background tab does not hold the capture', { skip: !findBrowser() && 'no browser', timeout: 60_000 }, async () => {
   const app = await startApp({ ALLOW_PRIVATE: '1', MAX_CONCURRENT: '1', CAPTURE_BUDGET_MS: '10000' });
   try {
     for (const path of Object.keys(TABS)) {
