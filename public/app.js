@@ -4,7 +4,7 @@ import { releaseOcr } from './ocr.js';
 import { mountGroup, paintGroup } from './paint.js';
 import { LOW_END, findBubbles, loadEngines, planTiles, readTile as readPageTile, translateText } from './pipeline.js';
 import { APP_ORIGIN, bookmarkletHref } from './bookmarklet-link.js';
-import { createTextLayer } from './live-text.js';
+import { createLiveFrame } from './live-host.js';
 import { browse, forgetSite, loadCookies, saveCookies, siteName } from './session.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +13,7 @@ const goBtn = $('go'), swapBtn = $('swap'), fileIn = $('file'), showOrig = $('sh
 const statusEl = $('status'), progressEl = $('progress'), actionBtn = $('action'), engineEl = $('engine'), modeHint = $('modeHint');
 const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('drop'), fab = $('fab');
 const interactBtn = $('interact'), readBtn = $('read'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
-const liveBtn = $('live'), scanSel = $('scanEvery'), liveFrame = $('liveFrame');
+const liveBtn = $('live'), scanSel = $('scanEvery');
 
 // A live page once could leave a service worker on this origin, scoped to "/". Worker scripts
 // are answered with one that removes itself now; also drop every registration still here
@@ -149,7 +149,7 @@ const askLanguage = (src, tgt) => (!src ? 'Pick the language of the text.'
 
 // Changing a language re-translates what's on screen without capturing the page again.
 const retranslate = () => {
-  if (live && liveOpen) return void startLiveSession();
+  if (live && liveOpen) return void startLiveSession(livePage);
   if (view) run({ manifest: view.manifest });
 };
 for (const sel of [srcSel, tgtSel, modelSel]) {
@@ -308,8 +308,7 @@ pagesEl.addEventListener('click', (e) => {
 });
 showOrig.addEventListener('change', () => {
   pagesEl.classList.toggle('off', showOrig.checked);
-  for (const doc of liveDocs()) doc.documentElement.classList.toggle('lens-off', showOrig.checked);
-  session?.live?.text?.showOriginal(showOrig.checked);
+  if (session?.live) liveFrame.set({ original: showOrig.checked });
   fab.textContent = showOrig.checked ? 'Translation' : 'Original';
 });
 fab.addEventListener('click', () => {
@@ -353,12 +352,12 @@ function updateInteractUi() {
 
 interactBtn.addEventListener('click', () => {
   if (interacting) return;
-  const livePage = live && liveOpen && urlIn.value.trim();
+  const liveUrl = live && liveOpen && urlIn.value.trim();
   interacting = true;
   if (live) { live = false; closeLive(); updateLiveUi(); }
   saveMode();
   updateInteractUi();
-  const m = livePage ? null : view?.manifest; // what was captured before Live is not the page on screen
+  const m = liveUrl ? null : view?.manifest; // what was captured before Live is not the page on screen
   if (m?.kind === 'screenshot' || m?.kind === 'pages') {
     // Re-render with pop-ups kept (they are removed for reading) so they can be clicked.
     if (!browse.url) Object.assign(browse, { url: m.url, actions: [], history: [], ...(m.width ? { width: m.width, mobile: m.mobile ? '1' : '0' } : captureParamsFor()) });
@@ -514,7 +513,7 @@ function newSession() {
   const s = {
     id, ready: false, working: false, tiles: [], queue: new Set(), blocks: 0, notes: '',
     stale: () => id !== runId,
-    dispose() { this.io.disconnect(); this.queue.clear(); this.live?.text?.stop(); actionBtn.hidden = true; },
+    dispose() { this.io.disconnect(); this.queue.clear(); if (this.live) liveFrame.stop(); actionBtn.hidden = true; },
     update: () => {
       if (s.statusQueued) return;
       s.statusQueued = true;
@@ -572,7 +571,7 @@ function nearest(queue) {
 async function pump(s) {
   if (s.working || !s.ready || s.stale() || !s.queue.size) return;
   s.working = true;
-  if (!s.live) setBusy(true); // Live sessions never end: keep the button for opening addresses
+  setBusy(true);
   s.update();
   let translating = Promise.resolve();
   try {
@@ -597,7 +596,7 @@ async function pump(s) {
   } finally {
     s.working = false;
     if (!s.stale()) {
-      if (!s.live) setBusy(false);
+      setBusy(false);
       s.update();
       if (s.queue.size) pump(s);
     }
@@ -635,13 +634,6 @@ function renderStatus(s) {
   if (s.stale() || !s.ready || s.error) return;
   const total = s.tiles.length;
   const done = s.tiles.filter((t) => t.done).length;
-  if (s.live) {
-    const text = s.live.text.counts;
-    const translating = text.done < text.total;
-    setStatus(s.working ? 'Reading images…' : translating ? 'Translating…' : `${s.blocks ? `${s.blocks} translated` : ''}${s.notes}`,
-      (s.working || translating) && (done + text.done) / (total + text.total));
-    return;
-  }
   const loading = s.pendingPages > 0 || view.pages.some((pg) => !pg.loaded && !pg.failed);
   if (s.working) {
     setStatus('Reading…', total ? done / total : 0);
@@ -655,64 +647,54 @@ function renderStatus(s) {
 }
 
 // ---------- Live mode (self-hosted): browse the real site, translate as it changes ----------
-// The page is shown through the rewriting proxy (lib/proxy.js) in an iframe on our
-// origin, so the visitor uses it normally while we read it. Every scan looks for pictures
-// (large <img>/<canvas>: manga pages, banners) that are new or have changed and hands them
-// to the same lazy OCR → translate → paint pipeline; the page's own text needs no OCR and
-// is translated in place (live-text.js).
+// The site runs in a frame on an origin of its own (lib/live-server.js), so it can't touch this
+// page or what it stores. live-page.js, in that frame, finds what is new on the page; it is read
+// and translated here (live-host.js).
 let live = false;
-let liveAvailable = false;
+let liveOrigin = null; // where Live pages are served, or null where there is no Live mode
 let liveOpen = false; // a live page is showing
-let scanTimer = 0;
-let placeTimer = 0;
-let docWatch = 0;
-let liveStartedFor = null; // the live document the current session reads
+let livePage = null; // what the frame last reported, see live-host.js
 let liveAddress = ''; // its real address, as last seen
 
-const configReady = fetch('/api/config').then((r) => r.json()).then((c) => { liveAvailable = !!c.proxy; }).catch(() => {});
+const configReady = fetch('/api/config').then((r) => r.json())
+  // app: how the server sees this page's address. Behind a tunnel or a port mapping it may not know ours.
+  .then((c) => {
+    if (c.proxy && c.app === location.origin) liveOrigin = c.live;
+    else if ((c.proxy || c.reason === 'address') && prefs.mode === 'live') setStatus('Live needs an address of its own here. See "Phones" in the README.', false);
+  }).catch(() => {});
 
-const proxied = (url) => {
-  const u = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : `https://${url}`);
-  return `/p/${u.protocol.slice(0, -1)}/${u.host}${u.pathname}${u.search}${u.hash}`;
-};
-const realUrl = (loc) => {
-  const m = loc.pathname.match(/^\/p\/(https?)\/([^/]+)(\/.*)?$/);
-  return m ? `${m[1]}://${m[2]}${m[3] ?? '/'}${loc.search}${loc.hash}` : null;
-};
-
-/** The live page's document plus same-origin frames inside it (some readers nest one). */
-function liveDocs() {
-  const out = [];
-  const walk = (doc, depth) => {
-    if (!doc?.body || depth > 2) return;
-    out.push(doc);
-    for (const f of doc.querySelectorAll('iframe')) {
-      try { walk(f.contentDocument, depth + 1); } catch {}
-    }
-  };
-  if (live && !liveFrame.hidden) {
-    try { walk(liveFrame.contentDocument, 0); } catch {}
-  }
-  return out;
-}
+const liveFrame = createLiveFrame(stage, {
+  page: startLiveSession,
+  address(url, title) { // a single-page site went to another page without loading one
+    if (!url || !liveOpen) return;
+    setTitle(title || url);
+    // Only within the site it came from: a page must not pass for another one.
+    if (url === liveAddress || !liveAddress) return;
+    try { if (new URL(url).origin !== new URL(liveAddress).origin) return; } catch { return; }
+    if (urlIn.value === liveAddress) urlIn.value = url; // else another address is being typed
+    liveAddress = url;
+  },
+  state: (state) => { if (session?.live && session.ready && !session.error) renderLive(session, state); },
+  error: (e) => { if (session?.live) { session.error = true; setStatus(e?.message ?? String(e), false, true); } },
+  hung: () => setStatus('The last page stopped responding. Starting Live again…', null),
+  down: () => setStatus(`Live couldn't start at ${liveOrigin}. Is that port blocked, or used by something else?`, false, true),
+});
 
 function updateLiveUi() {
   updateModes();
   $('scanRow').hidden = !live;
   const showing = live && liveOpen;
   document.body.classList.toggle('live', showing);
-  liveFrame.hidden = !showing;
   pagesEl.hidden = showing;
 }
 
 /** Leaves the live page (e.g. to show a dropped image). */
 function closeLive() {
   if (!liveOpen) return;
-  stopLive();
+  if (session?.live) cancel();
   liveOpen = false;
-  clearInterval(docWatch);
-  liveStartedFor = null;
-  liveFrame.removeAttribute('src');
+  livePage = null;
+  liveFrame.close();
   updateLiveUi();
 }
 
@@ -727,9 +709,7 @@ liveBtn.addEventListener('click', () => {
   if (url) openLive(url);
 });
 
-scanSel.addEventListener('change', () => {
-  if (session?.live) startScanning(session);
-});
+scanSel.addEventListener('change', () => liveFrame.set({ every: Number(scanSel.value) }));
 
 function openLive(url) {
   hideBotCheck();
@@ -738,78 +718,39 @@ function openLive(url) {
     Object.assign(browse, { url: '', actions: [], history: [], ...captureParamsFor() });
     return void run({ url });
   }
-  let target;
-  try { target = proxied(url); } catch { return void setStatus('Not a valid URL.', false, true); }
+  try { new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(url) ? url : `https://${url}`); } catch { return void setStatus('Not a valid URL.', false, true); }
   history.replaceState(null, '', `?url=${encodeURIComponent(url)}`);
-  if (session && !session.live) cancel(); // a snapshot was being translated
+  if (session) cancel();
   setStatus('Loading…', null);
   liveOpen = true;
   leaveHome();
   updateLiveUi();
-  liveFrame.src = target;
-  // Start reading as soon as the page's HTML is in (DOMContentLoaded), not after
-  // every image has loaded; this also catches navigations inside the page.
-  clearInterval(docWatch);
-  docWatch = setInterval(checkLiveDoc, 250);
-  liveFrame.scrollIntoView({ block: 'start' });
+  liveFrame.open(liveOrigin, url);
+  stage.scrollIntoView({ block: 'start' });
 }
 
-function stopLive() {
-  clearInterval(scanTimer);
-  clearInterval(placeTimer);
-  if (session?.live) cancel();
+function renderLive(s, { reading, translating, blocks, done, total }) {
+  setStatus(reading ? 'Reading images…' : translating ? 'Translating…' : `${blocks ? `${blocks} translated` : ''}${s.notes}`,
+    (reading || translating) && done / total);
 }
 
-/** Single-page sites go to another page without loading a document: Interact and Read must open that one. */
-function followAddress(doc) {
-  const real = realUrl(doc.defaultView.location);
-  if (!real) return;
-  setTitle(doc.title || real);
-  // Only within the site it came from: a page must not pass for another one.
-  if (real === liveAddress || !liveAddress || new URL(real).origin !== new URL(liveAddress).origin) return;
-  if (urlIn.value === liveAddress) urlIn.value = real; // else another address is being typed
-  liveAddress = real;
-}
-
-function checkLiveDoc() {
-  if (!live || !liveOpen) return;
-  let doc = null;
-  try { doc = liveFrame.contentDocument; } catch {}
-  if (doc && doc === liveStartedFor) return void followAddress(doc);
-  if (doc ? doc.readyState === 'loading' || !doc.URL.includes('/p/') : liveStartedFor === 'left') return;
-  startLiveSession();
-}
-liveFrame.addEventListener('load', checkLiveDoc);
-
-async function startLiveSession() {
-  let doc = null;
-  let real = null;
-  try {
-    doc = liveFrame.contentDocument;
-    real = realUrl(liveFrame.contentWindow.location);
-    // A page can point its address at another site while it loads (Navigation API intercept, history
-    // from a blank frame). The address the proxy loaded is the one it really is.
-    const loaded = liveFrame.contentWindow.__lensProxy?.real;
-    if (loaded) real = loaded;
-  } catch {}
-  liveStartedFor = doc ?? 'left';
-  if (doc?.documentElement?.hasAttribute('data-lens-botcheck')) return void showBotCheck(real || urlIn.value); // our proxy's own page for a bot check
+/** The frame shows a new page (or the language changed): translate it. */
+async function startLiveSession(page) {
+  if (!page || !live || !liveOpen) return;
+  livePage = page;
+  if (page.botCheck) return void showBotCheck(page.url || urlIn.value); // our proxy's own page for a bot check
   hideBotCheck();
-  if (!doc?.documentElement) {
-    setStatus('That link left Live mode. Go back, or open the address again.', false);
-    return;
+  if (page.left) return void setStatus('That link left Live mode. Go back, or open the address again.', false);
+  if (page.url) {
+    liveAddress = urlIn.value = page.url;
+    setTitle(page.title || page.url);
   }
-  if (real) {
-    liveAddress = urlIn.value = real;
-    setTitle(doc.title || real);
-  }
-  if (session?.live) for (const entry of session.live.entries.values()) entry.layer.remove(); // language changed
   const s = newSession();
-  s.live = { entries: new Map() };
-  if ('lensStill' in doc.documentElement.dataset) s.notes = ' · The page kept reloading: its scripts are off.'; // see proxy-rt.js
+  s.live = true;
+  if (page.still) s.notes = ' · The page kept reloading: its scripts are off.'; // see proxy-rt.js
   const tgt = tgtSel.value;
   const picked = srcSel.value;
-  const src = picked === 'auto' ? fromLangTag(doc.documentElement.lang) : picked;
+  const src = picked === 'auto' ? fromLangTag(page.lang) : picked;
   srcSel.classList.remove('attention');
   if (!canRead(src) || src === tgt) {
     srcSel.classList.add('attention');
@@ -823,163 +764,8 @@ async function startLiveSession() {
     if (!s.stale()) setStatus(e?.message ?? String(e), false, true);
     return;
   }
-  s.live.text = createTextLayer({
-    src, tgt,
-    translate: (text) => translateText(s, text),
-    onChange: () => { s.blocks++; s.update(); },
-  });
-  s.live.text.showOriginal(showOrig.checked);
   s.ready = true;
-  startScanning(s);
-}
-
-function startScanning(s) {
-  clearInterval(scanTimer);
-  clearInterval(placeTimer);
-  scanLive(s);
-  scanTimer = setInterval(() => scanLive(s), Number(scanSel.value));
-  // Content loading above an image moves it: catch up within half a second.
-  placeTimer = setInterval(() => placeLayers(s), 500);
-}
-
-let probeCtx = null;
-
-/** A cheap fingerprint of what an image/canvas shows; null if its pixels can't be read (cross-origin). */
-function fingerprint(el) {
-  probeCtx ??= Object.assign(document.createElement('canvas'), { width: 16, height: 16 }).getContext('2d', { willReadFrequently: true });
-  try {
-    probeCtx.clearRect(0, 0, 16, 16);
-    probeCtx.drawImage(el, 0, 0, 16, 16);
-    const d = probeCtx.getImageData(0, 0, 16, 16).data;
-    let h = 0;
-    for (let i = 0; i < d.length; i += 4) h = (h * 31 + d[i] + d[i + 1] * 3 + d[i + 2] * 7) >>> 0;
-    return `${el.currentSrc ?? 'canvas'}#${h}`;
-  } catch {
-    // A cross-origin picture (an ad in a script-written frame) taints a canvas for
-    // good, which would make every later read fail: start a fresh probe instead.
-    probeCtx = null;
-    return null;
-  }
-}
-
-function scanLive(s) {
-  if (s.stale() || !live) return;
-  let budget = 3; // new images registered per scan: spreads the work on long webtoon pages
-  for (const doc of liveDocs()) {
-    const vh = doc.defaultView.innerHeight;
-    if (!doc.querySelector('link[data-lens]')) {
-      const link = doc.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = `${location.origin}/overlay.css`; // absolute: the page's runtime leaves our own origin alone
-      link.dataset.lens = '';
-      doc.head?.append(link);
-      doc.documentElement.classList.toggle('lens-off', showOrig.checked);
-        watchLiveDoc(doc);
-    }
-    for (const el of doc.querySelectorAll('img, canvas')) {
-      const isImg = el.tagName === 'IMG';
-      const w = isImg ? el.naturalWidth : el.width;
-      const h = isImg ? el.naturalHeight : el.height;
-      const banner = h >= 60 && w >= h * 3; // a headline or button drawn as a picture
-      if ((isImg && !el.complete) || w < 300 || (h < 300 && !banner)) continue; // icons, avatars, thumbnails
-      if (isImg && !/^(data|blob):/.test(el.currentSrc) && !el.currentSrc.startsWith(`${location.origin}/`)) continue; // not proxied: pixels unreadable
-      const r = el.getBoundingClientRect();
-      if (r.width < 150 || r.height < (banner ? 25 : 150)) continue;
-      const entry = s.live.entries.get(el);
-      // Only what is on screen or about to be: a 150-image episode costs no more than a page.
-      if (!entry && (r.bottom < -vh || r.top > vh * 2.5)) continue;
-      if (!entry && budget <= 0) continue;
-      // Images are checked by address; canvases (page-flip readers) by content.
-      if (entry && isImg && entry.src === el.currentSrc) continue;
-      const key = fingerprint(el);
-      if (!key || (entry && entry.key === key)) continue;
-      if (entry) dropEntry(s, el, entry);
-      addLiveImage(s, el, w, h, key, doc, banner);
-      budget--;
-    }
-    s.live.text.scan(doc);
-  }
-  for (const [el, entry] of s.live.entries) if (!el.isConnected) dropEntry(s, el, entry);
-  placeLayers(s);
-  s.update();
-}
-
-function addLiveImage(s, el, w, h, key, doc, banner) {
-  let source = el;
-  if (el.tagName === 'CANVAS') {
-    // Snapshot: the reader redraws its canvas when the page flips.
-    source = document.createElement('canvas');
-    source.width = w;
-    source.height = h;
-    source.getContext('2d').drawImage(el, 0, 0);
-  }
-  const layer = doc.createElement('div');
-  layer.className = 'lens-layer';
-  const inner = doc.createElement('div');
-  inner.className = 'lens-page';
-  Object.assign(inner.style, { width: `${w}px`, height: `${h}px` });
-  layer.append(inner);
-  lensRoot(doc).append(layer);
-  const pg = { frame: layer, page: inner, img: source, overlay: inner, w, h, dpr: 1, k: Math.max(1, w / 1000), loaded: true, failed: false };
-  if (banner) pg.bubbles = null; // big white letters would pass for speech bubbles
-  s.live.entries.set(el, { key, src: el.currentSrc, pg, layer, tf: '' });
-  addPage(s, pg); // placed by placeLayers() at the end of this scan, before the next paint
-}
-
-function dropEntry(s, el, entry) {
-  entry.pg.dropped = true;
-  entry.layer.remove();
-  s.live.entries.delete(el);
-  s.tiles = s.tiles.filter((t) => t.pg !== entry.pg);
-  for (const t of [...s.queue]) if (t.pg === entry.pg) s.queue.delete(t);
-}
-
-// Layers live in one #lens-root, absolutely positioned in document coordinates:
-// they scroll with the page on the compositor, so nothing of ours runs while the
-// visitor scrolls. They are re-placed after layout changes (timer), resizes and
-// scrolling inside nested scroll boxes.
-function lensRoot(doc) {
-  let root = doc.getElementById('lens-root');
-  if (!root) {
-    root = doc.createElement('div');
-    root.id = 'lens-root';
-    doc.documentElement.append(root);
-  }
-  return root;
-}
-
-function placeLayers(s) {
-  if (s.stale() || !s.live) return;
-  // Read every position first, then write only what moved: at most one layout.
-  const roots = new Map();
-  const todo = [];
-  for (const [el, entry] of s.live.entries) {
-    const doc = el.ownerDocument;
-    if (!entry.layer.isConnected) lensRoot(doc).append(entry.layer); // the site rebuilt its <html>
-    if (!roots.has(doc)) roots.set(doc, lensRoot(doc).getBoundingClientRect());
-    todo.push([entry, el.getBoundingClientRect(), roots.get(doc)]);
-  }
-  for (const [entry, r, rr] of todo) {
-    const tf = r.width ? `translate(${Math.round(r.left - rr.left)}px, ${Math.round(r.top - rr.top)}px) scale(${(r.width / entry.pg.w).toFixed(4)})` : 'none';
-    if (tf === entry.tf) continue;
-    entry.tf = tf;
-    entry.layer.style.display = r.width ? '' : 'none'; // hidden pages of page-flip readers
-    if (r.width) entry.layer.style.transform = tf;
-  }
-}
-
-/** Once per live document: re-place layers when something other than the page itself scrolls, or on resize. */
-function watchLiveDoc(doc) {
-  const win = doc.defaultView;
-  const kick = (e) => {
-    if (e.type === 'scroll' && (e.target === doc || e.target === doc.documentElement)) return; // layers ride along
-    const s = session;
-    if (!s?.live || s.placeQueued) return;
-    s.placeQueued = true;
-    win.requestAnimationFrame(() => { s.placeQueued = false; placeLayers(s); });
-  };
-  doc.addEventListener('scroll', kick, { capture: true, passive: true });
-  win.addEventListener('resize', kick, { passive: true });
+  liveFrame.start(s.id, page.page, s, { every: Number(scanSel.value), original: showOrig.checked, ahead: LOW_END ? 0.6 : 1.2 });
 }
 
 /** Translator + OCR engine + language detector for a session; false if it went stale. */
@@ -1134,9 +920,9 @@ window.addEventListener('drop', (e) => {
 const initial = new URLSearchParams(location.search).get('url');
 configReady.then(() => {
   const mode = prefs.mode ?? 'live';
-  live = mode === 'live' && liveAvailable;
+  live = mode === 'live' && !!liveOrigin;
   interacting = !live && mode !== 'read';
-  liveBtn.hidden = !liveAvailable;
+  liveBtn.hidden = !liveOrigin;
   updateLiveUi();
   updateInteractUi();
   if (initial) {
