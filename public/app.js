@@ -453,14 +453,24 @@ typeDialog.addEventListener('close', () => {
   doActions([{ type: 'type', text }, ...(typeDialog.returnValue === 'enter' ? [{ type: 'key', key: 'Enter' }] : [])]);
 });
 
+let captureAbort = null;
+/** Tells the server to stop the capture in flight (pressing Stop, leaving the page, starting another). */
+function abortCapture() {
+  captureAbort?.abort();
+  captureAbort = null;
+}
+
 async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
   // POST: the site's cookies and the steps on this page travel with the request.
   const size = browse.width ? { width: browse.width, mobile: browse.mobile } : captureParams();
   const body = { url, scale: qualSel.value, ...size, raw, actions, cookies: loadCookies(url) };
   if (picked !== 'auto') body.lang = picked;
+  abortCapture();
+  const ac = new AbortController();
+  captureAbort = ac;
   capturing = true;
   try {
-    const r = await fetch('/api/capture', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch('/api/capture', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: ac.signal });
     const res = await r.json().catch(() => ({}));
     if (r.status === 504 && !res.error) {
       throw new Error('The page took too long. Try again, or paste a screenshot of it.');
@@ -468,7 +478,10 @@ async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
     if (!r.ok) throw Object.assign(new Error(res.error || `${r.status} ${r.statusText}`), { code: res.code });
     return res;
   } finally {
-    capturing = false;
+    if (captureAbort === ac) {
+      captureAbort = null;
+      capturing = false;
+    }
   }
 }
 
@@ -961,6 +974,7 @@ async function prepare(s, { src, tgt, model, pending = null, sparse, onModelProg
 
 // ---------- run ----------
 async function run(input) {
+  abortCapture();
   closeLive();
   hideBotCheck();
   const s = newSession();
@@ -1010,7 +1024,7 @@ async function run(input) {
     setBusy(false);
     s.update();
   } catch (e) {
-    if (s.stale()) return;
+    if (s.stale() || e?.name === 'AbortError') return;
     console.error(e);
     setBusy(false);
     if (e?.code === 'bot-check' && input.url) showBotCheck(input.url);
@@ -1019,11 +1033,14 @@ async function run(input) {
 }
 
 function cancel() {
+  abortCapture();
   session?.dispose();
   runId++;
   setBusy(false);
   setStatus('', false);
 }
+
+window.addEventListener('pagehide', abortCapture);
 
 // ---------- inputs ----------
 form.addEventListener('submit', (e) => {

@@ -17,14 +17,27 @@ async function readJson(req) {
 }
 
 export default async function handler(req, res) {
+  // The visitor may disconnect before the capture ends: Vercel's cancellation signal
+  // (when enabled in vercel.json) or the response closing stops the capture instead
+  // of letting it run to the time limit.
+  const ac = new AbortController();
+  const abort = () => { if (!ac.signal.aborted) ac.abort(); };
+  if (req.signal?.aborted) abort();
+  else req.signal?.addEventListener?.('abort', abort, { once: true });
+  const gone = () => { if (!res.writableEnded) abort(); };
+  res.on('close', gone);
   let status = 200;
   let body;
   try {
     if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError(405, 'Method not allowed');
-    body = await captureManifest(new URL(req.url, 'http://localhost').searchParams, await readJson(req));
+    body = await captureManifest(new URL(req.url, 'http://localhost').searchParams, await readJson(req), ac.signal);
   } catch (e) {
     ({ status, body } = errorResponse(e));
+  } finally {
+    res.off('close', gone);
+    req.signal?.removeEventListener?.('abort', abort);
   }
+  if (res.destroyed) return;
   res.writeHead(status, { ...BASE_HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(body));
 }
