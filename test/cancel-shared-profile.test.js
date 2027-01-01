@@ -3,15 +3,14 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 import { findBrowser } from '../lib/core.js';
 import { listen } from './helpers.js';
 
 // On the serverless path all captures share one browser profile. A capture stopped
-// while a tap's new tab is opening must close that tab too, or its login cookie
-// survives into the next visitor's capture.
+// while a tap's new tab is opening must close that tab and wipe the sites it
+// visited, or its login cookie / localStorage survives into the next visitor's capture.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
 
 const RUNNER = `
@@ -39,24 +38,39 @@ server.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'))
 `;
 
 let shopPort;
-let popupHits = 0;
+let otherPort;
+const hits = [];
+const html = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
+const send = (res, title, body = '') => {
+  if (res.destroyed) return;
+  res.writeHead(200, { 'content-type': 'text/html' });
+  res.end(html(title, body));
+};
+const button = (href) => `<button style="position:absolute;left:0;top:0;width:300px;height:200px" onclick="window.open('${href}')">open</button>`;
 const shop = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
-  const h = { 'content-type': 'text/html' };
+  hits.push(u.pathname);
+  if (u.pathname === '/home') return send(res, 'home', button('/account'));
   if (u.pathname === '/account') {
-    popupHits++;
-    res.writeHead(200, h);
-    return void res.end(`<!doctype html><title>account</title><script>setInterval(() => { document.cookie = "login=visitor-A; path=/; max-age=3600"; }, 100)</script>account`);
+    return send(res, 'account', '<script>setInterval(() => { document.cookie = "login=visitor-A; path=/; max-age=3600"; }, 50)</script>account');
   }
-  if (u.pathname === '/home') {
-    res.writeHead(200, h);
-    return void res.end('<!doctype html><title>home</title><button style="position:absolute;left:0;top:0;width:300px;height:200px" onclick="window.open(\'/account\')">account</button>');
+  if (u.pathname === '/login') return send(res, 'login', button(`http://127.0.0.1:${otherPort}/idp`));
+  if (u.pathname === '/b') return send(res, `sees: ${req.headers.cookie ?? 'no login'}`);
+  send(res, u.pathname.slice(1));
+});
+const other = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  hits.push('other' + u.pathname);
+  if (u.pathname === '/idp') {
+    return send(res, 'idp', '<script>localStorage.setItem("token", "visitor-A")</script>signed in');
   }
-  res.writeHead(200, h);
-  res.end(`<!doctype html><title>sees: ${req.headers.cookie ?? 'no login'}</title>x`);
+  if (u.pathname === '/peek') {
+    return send(res, 'peek', '<script>document.title = "token: " + (localStorage.getItem("token") ?? "none")</script>peek');
+  }
+  send(res, u.pathname.slice(1));
 });
 
-const waitFor = async (fn, ms = 15_000, step = 50) => {
+const waitFor = async (fn, ms = 20_000, step = 50) => {
   const end = Date.now() + ms;
   while (Date.now() < end) {
     if (await fn()) return true;
@@ -72,6 +86,7 @@ let err = '';
 
 before(async () => {
   shopPort = await listen(shop);
+  otherPort = await listen(other);
   const probe = net.createServer();
   fnPort = await listen(probe);
   await new Promise((r) => probe.close(r));
@@ -91,35 +106,50 @@ after(async () => {
   try { await fetch(`${fnUrl}/__shutdown`); } catch {}
   await waitFor(() => fnChild.exitCode !== null, 3000);
   try { fnChild.kill(); } catch {}
-  shop.closeAllConnections();
-  shop.close();
+  shop.closeAllConnections(); shop.close();
+  other.closeAllConnections(); other.close();
 });
 
-test('a stopped capture closes the tab it opened in the shared Vercel profile', { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
+const postCapture = (url, signal, body) => fetch(`${fnUrl}/api/capture`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ width: 400, scale: 1, raw: true, ...body }),
+  signal,
+}).then(async (r) => ({ status: r.status, body: await r.json() }), () => null);
+const getCapture = (url) => fetch(`${fnUrl}/api/capture?width=400&scale=1&url=${encodeURIComponent(url)}`)
+  .then(async (r) => ({ status: r.status, body: await r.json() }));
+
+test('a stopped capture wipes its tab cookie in the shared Vercel profile', { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
+  const target = `http://127.0.0.1:${shopPort}/home`;
   const ac = new AbortController();
-  const stopped = fetch(`${fnUrl}/api/capture`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      url: `http://127.0.0.1:${shopPort}/home`,
-      width: 400,
-      scale: 1,
-      raw: true,
-      actions: [{ type: 'click', x: 50, y: 50 }],
-    }),
-    signal: ac.signal,
-  }).catch(() => null);
-  assert.ok(await waitFor(() => popupHits > 0, 15_000), `the popup opened: ${err}`);
-  await new Promise((r) => setTimeout(r, 800));
+  const stopped = postCapture(target, ac.signal, { url: target, actions: [{ type: 'click', x: 50, y: 50 }] });
+  assert.ok(await waitFor(() => hits.includes('/account'), 15_000), `the popup opened: ${err}`);
+  await new Promise((r) => setTimeout(r, 700));
   const at = Date.now();
   ac.abort();
   await stopped;
   await new Promise((r) => setTimeout(r, 300));
 
-  const next = await fetch(`http://127.0.0.1:${fnPort}/api/capture?width=400&scale=1&url=${encodeURIComponent(`http://127.0.0.1:${shopPort}/b`)}`);
-  const body = await next.json();
+  const next = await getCapture(`http://127.0.0.1:${shopPort}/b`);
   const elapsed = Date.now() - at;
   assert.equal(next.status, 200);
-  assert.equal(body.title, 'sees: no login');
+  assert.equal(next.body.title, 'sees: no login');
+  assert.ok(!JSON.stringify(next.body.cookies ?? []).includes('visitor-A'), `visitor A's cookie leaked: ${JSON.stringify(next.body.cookies)}`);
   assert.ok(elapsed < 5000, `the next capture did not wait for the stopped one (${elapsed} ms)`);
+});
+
+test('a stopped capture wipes localStorage of a tab on another site in the shared Vercel profile', { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
+  const target = `http://127.0.0.1:${shopPort}/login`;
+  const ac = new AbortController();
+  const stopped = postCapture(target, ac.signal, { url: target, actions: [{ type: 'click', x: 50, y: 50 }] });
+  assert.ok(await waitFor(() => hits.includes('other/idp'), 15_000), `the cross-site tab opened: ${err}`);
+  await new Promise((r) => setTimeout(r, 600));
+  ac.abort();
+  await stopped;
+  await new Promise((r) => setTimeout(r, 300));
+
+  const next = await fetch(`${fnUrl}/api/capture?width=400&scale=1&raw=1&url=${encodeURIComponent(`http://127.0.0.1:${otherPort}/peek`)}`)
+    .then(async (r) => ({ status: r.status, body: await r.json() }));
+  assert.equal(next.status, 200);
+  assert.equal(next.body.title, 'token: none');
 });
