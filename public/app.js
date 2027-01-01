@@ -15,6 +15,21 @@ const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('dr
 const interactBtn = $('interact'), readBtn = $('read'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
 const liveBtn = $('live'), scanSel = $('scanEvery'), liveFrame = $('liveFrame');
 
+// A live page once could leave a service worker on this origin, scoped to "/". Worker scripts
+// are answered with one that removes itself now; also drop every registration still here
+// (the app has none of its own) and reload once so the open tab stops being answered by it.
+navigator.serviceWorker?.getRegistrations?.().then(async (regs) => {
+  try {
+    if (!regs.length) return sessionStorage.removeItem('lens-sw-reload');
+    const controlled = !!navigator.serviceWorker.controller;
+    await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
+    if (controlled && !sessionStorage.getItem('lens-sw-reload')) {
+      sessionStorage.setItem('lens-sw-reload', '1');
+      location.reload();
+    }
+  } catch {}
+}).catch(() => {});
+
 // ---------- preferences ----------
 const PREFS_KEY = 'lens-translate';
 const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } })();
