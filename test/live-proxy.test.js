@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, test } from 'node:test';
-import { rewriteHtml } from '../lib/proxy.js';
-import { listen, startApp } from './helpers.js';
+import { fromProxy, rewriteHtml } from '../lib/proxy.js';
+import { handshake, listen, startApp } from './helpers.js';
 
 const PAGE = 'https://site.test/a/b';
 const part = (html) => rewriteHtml(html, PAGE, false);
@@ -23,6 +23,9 @@ test('addresses are rewritten whatever the markup around them', () => {
     '<i style="font:&quot;F&quot;;background:url(&quot;/i.png&quot;)">': '<i style="font:&quot;F&quot;;background:url(&quot;/p/https/site.test/i.png&quot;)">',
     '<img srcset="/w_1,h_2/a.jpg 1x, /w_3,h_4/a.jpg 2x">': '<img srcset="/p/https/site.test/w_1,h_2/a.jpg 1x, /p/https/site.test/w_3,h_4/a.jpg 2x">',
     [`<meta http-equiv="refresh" content="0; url='/next'">`]: '<meta http-equiv="refresh" content="0; url=/p/https/site.test/next">',
+    // Dot segments in a proxied-looking path resolve to the app in a browser: it is the site's own path.
+    '<a href="/p/https/x/../../../">': '<a href="/p/https/site.test/">',
+    '<a href="/p/https/site.test/other">': '<a href="/p/https/site.test/other">',
   };
   for (const [html, want] of Object.entries(cases)) assert.equal(part(html), want);
 });
@@ -99,6 +102,13 @@ test('a site that sends the visitor back to our address ends up at its page', as
   assert.equal(r.headers.get('location'), '/p/https/site.test/page?a=1');
 });
 
+test('a redirect to a proxied path with dot segments is sent to the site, not left for the app', async () => {
+  for (const to of ['/p/https/x/../../../', '/p/https/x/../../../?url=https://evil.site/']) {
+    const r = await fetch(url(`/p/http/127.0.0.1:${port}/to?${encodeURIComponent(to)}`), { redirect: 'manual' });
+    assert.equal(r.headers.get('location'), `/p/http/127.0.0.1:${port}/${to.slice('/p/https/x/../../../'.length)}`);
+  }
+});
+
 test('JSON sent as text/html stays as it is', async () => {
   const r = await fetch(url(`/p/http/127.0.0.1:${port}/json`));
   assert.deepEqual(await r.json(), { html: '<a href="/x">' });
@@ -112,4 +122,40 @@ test('root-relative requests of a live page go to its site, even where the app h
   assert.equal(await to('/p/some-post'), '/p/https/site.test/p/some-post');
   assert.equal(await to('/proxy-rt.js'), null);
   assert.equal(await to('/', {}), null);
+});
+
+test('host names are accepted only when they can be one', () => {
+  for (const host of ['example.com', 'example.com.', '日本語.jp', 'a_b.example.com:8080', '127.0.0.1:5050', '[::1]:5050']) {
+    assert.ok(fromProxy(`/p/https/${host}/x`), host);
+  }
+  for (const host of [
+    'good.test;.evil.test', 'good.test,.evil.test', 'good.test;', 'good%3B.evil.test', 'good%2C.evil.test',
+    'good%20test', 'good%09.evil', 'good%00.evil', 'good.test%2Fevil', 'good%253B.evil',
+  ]) {
+    assert.equal(fromProxy(`/p/https/${host}/x`), null, host);
+  }
+});
+
+test('a page request to a host with a semicolon or comma never reaches the network', async () => {
+  for (const host of ['good.test;.evil.test', 'good.test,.evil.test', 'good%3B.evil.test', 'good%2C.evil.test', 'good.test%3b.evil.test']) {
+    const r = await fetch(url(`/p/http/${host}/api`));
+    assert.equal(r.status, 400, host);
+  }
+});
+
+test('a WebSocket to a host with a semicolon is refused before the network', async () => {
+  for (const host of ['good.test;.evil.test', 'good%3B.evil.test']) {
+    const res = await handshake(app.port, `/p/http/${host}/socket`);
+    assert.equal(res.status, 404, host);
+    res.socket?.destroy();
+  }
+});
+
+test('a redirect to a host with a semicolon cannot be followed to the network', async () => {
+  const r = await fetch(url(`/p/http/127.0.0.1:${port}/to?${encodeURIComponent('http://good.test;.evil.test/x')}`), { redirect: 'manual' });
+  assert.equal(r.status, 302);
+  const location = r.headers.get('location');
+  assert.equal(location, '/p/http/good.test;.evil.test/x');
+  const followed = await fetch(url(location));
+  assert.equal(followed.status, 400);
 });

@@ -787,6 +787,10 @@ async function startLiveSession() {
   try {
     doc = liveFrame.contentDocument;
     real = realUrl(liveFrame.contentWindow.location);
+    // A page can point its address at another site while it loads (Navigation API intercept, history
+    // from a blank frame). The address the proxy loaded is the one it really is.
+    const loaded = liveFrame.contentWindow.__lensProxy?.real;
+    if (loaded) real = loaded;
   } catch {}
   liveStartedFor = doc ?? 'left';
   if (doc?.documentElement?.hasAttribute('data-lens-botcheck')) return void showBotCheck(real || urlIn.value); // our proxy's own page for a bot check

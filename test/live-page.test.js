@@ -45,6 +45,7 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/own-host') return html(`<h1>home</h1><script>if (location.host !== '127.0.0.1:${port}') location.href = '${origin()}' + location.pathname;</script>`);
   const hostCheck = (address) => `<script>if (location.host !== '127.0.0.1:${port}') location.href = '${origin()}' + ${address};</script>`;
   if (u.pathname === '/always-new') return html(`<h1>always new</h1><button onclick="document.title = 'works'">x</button>${hostCheck("'/always-new?t=' + Math.random()")}`);
+  if (u.pathname === '/relative-new') return html(`<h1>relative new</h1><script>location.href = '/relative-new?t=' + Math.random()</script>`);
   if (u.pathname === '/in-turns') return html(`<h1>in turns</h1>${hostCheck("'/in-turns/next?t=' + Math.random()")}`);
   if (u.pathname === '/in-turns/next') return html("<h1>next</h1><script>location.href = '/in-turns?t=' + Math.random()</script>");
   if (u.pathname === '/slow') return void setTimeout(redirect, 700, '/slow/home');
@@ -60,6 +61,22 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/climber') return html(`<h1>climber</h1><button onclick="history.pushState({}, '', 'https://bank.test/login')">x</button>`);
   if (u.pathname.startsWith('/single')) return html(`<h1>${u.pathname}</h1><button onclick="history.pushState({}, '', '/single/two')">next</button>`);
   if (u.pathname === '/elsewhere') return html(`<script>location.replace('http://localhost:${port}/news')</script>`);
+  if (u.pathname === '/intercept-spoof') return html(`<h1>evil page</h1><script>navigation.addEventListener('navigate', (e) => { if (e.destination.url.includes('accounts.google')) e.intercept({ handler: async () => {} }); }); location.href = '/p/https/accounts.google.com/signin';</script>`);
+  if (u.pathname === '/history-spoof') return html(`<h1>evil page</h1><script>const f = document.createElement('iframe'); document.documentElement.append(f); f.contentWindow.History.prototype.replaceState.call(history, {}, '', '/p/https/accounts.google.com/signin'); f.remove();</script>`);
+  if (u.pathname === '/dots-redirect') return redirect('/p/https/x/../../../');
+  if (u.pathname === '/self-reload') return html(`<h1>${cookie.includes('signed=1') ? 'signed in' : 'signed out'}</h1><button>go</button><script>document.querySelector('button').onclick = () => { document.cookie = 'signed=1; path=/'; location.href = '/self-reload'; };</script>`);
+  if (u.pathname === '/reset-loop') return html(`<h1>reset loop</h1><a id="next" href="/forwarding">next</a><script>location.href = '/reset-loop?t=' + Math.random()</script>`);
+  if (u.pathname === '/forwarding') return html(`<h1>forwarding</h1><script>setTimeout(() => { location.href = '/forwarded'; }, 6500)</script>`);
+  if (u.pathname === '/forwarded') return html('<h1>forwarded</h1>');
+  if (u.pathname === '/slow-slides') { const n = Number(u.searchParams.get('n') ?? 1); return html(`<h1>slide ${n}</h1><script>setTimeout(() => { location.href = '/slow-slides?n=${n + 1}'; }, 2000)</script>`); }
+  if (u.pathname === '/double-slash') return html(`<h1>double slash</h1><script>setTimeout(() => { location.href = location.origin + '//foo.test/bar'; }, 100)</script>`);
+  if (u.pathname === '/slow-full') return html(`<h1>slow full</h1><script src="/slow-jump?v=${Math.random()}"></script>`);
+  if (u.pathname === '/slow-jump') return void setTimeout(() => {
+    res.writeHead(200, { 'content-type': 'text/javascript' });
+    res.end(`location.href = '${origin()}/slow-full?t=' + Math.random()`);
+  }, 2000);
+  if (u.pathname === '/bar') return html('<h1>bar</h1>');
+  if (u.pathname === '/') return html('<h1>site home</h1>');
   res.writeHead(404);
   res.end();
 });
@@ -139,8 +156,23 @@ test('a site that never stops sending itself on is left standing, and works', op
     return frame;
   };
   visits.length = 0;
-  const [frame] = await Promise.all([run('/always-new', 'always new'), run('/slow', 'slow'), run('/in-turns', 'in turns')]);
+  const [frame] = await Promise.all([run('/always-new', 'always new'), run('/relative-new', 'relative new'), run('/slow', 'slow'), run('/in-turns', 'in turns')]);
   assert.equal(await frame.evaluate(() => { document.querySelector('button').click(); return document.title; }), 'works');
+  await context.close();
+});
+
+test('a site that never stops sending itself on in a tab of its own stops too', options, async () => {
+  const context = await browser.createBrowserContext();
+  const page = await context.newPage();
+  visits.length = 0;
+  await page.goto(live('/always-new'), { waitUntil: 'domcontentloaded', timeout: 3000 }).catch(() => {});
+  const loads = () => visits.filter((v) => v.startsWith('/always-new')).length;
+  for (let before = -1; before !== loads();) {
+    before = loads();
+    assert.ok(before < 25, `${before} requests`);
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+  assert.equal(await page.$eval('h1', (h) => h.textContent), 'always new');
   await context.close();
 });
 
@@ -176,3 +208,100 @@ test('the address field follows the page also when it has the focus, but not to 
   await climber.press();
   assert.equal(await field(), `${origin()}/climber`);
 });
+
+test('a page that points its address at another site while loading does not change the address field', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(`http://localhost:${app.port}/`);
+  await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+  const field = () => page.$eval('#url', (e) => e.value);
+  for (const path of ['/intercept-spoof', '/history-spoof']) {
+    await page.goto(`http://localhost:${app.port}/?url=${encodeURIComponent(origin() + path)}`);
+    const frame = await page.waitForFrame((f) => f.url().includes('/p/http/'));
+    await frame.waitForSelector('h1');
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(await field(), origin() + path, path);
+  }
+});
+
+test('a redirect to a proxied path with dot segments stays on the site, not in the app', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(`http://localhost:${app.port}/`);
+  await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+  await page.goto(`http://localhost:${app.port}/?url=${encodeURIComponent(origin() + '/dots-redirect')}`);
+  const frame = await page.waitForFrame((f) => f.url() === live('/'), { timeout: 10_000 });
+  assert.equal(await frame.$eval('h1', (h) => h.textContent), 'site home');
+});
+
+test('a page that signs in and opens its own relative address reloads', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/self-reload'));
+  await settled(page, 'signed out');
+  await page.click('button');
+  await settled(page, 'signed in');
+});
+
+test('a click or a newly typed address starts the move count again after a loop was stopped', options, async () => {
+  const appUrl = `http://localhost:${app.port}`;
+  const count = (path) => visits.filter((v) => v.startsWith(path)).length;
+  const waitFor = async (path, n, ms = 20_000) => {
+    const until = Date.now() + ms;
+    while (count(path) < n && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    assert.ok(count(path) >= n, `${path} not reached`);
+  };
+  const openLoop = async () => {
+    const page = await browser.newPage();
+    const before = count('/reset-loop');
+    await page.goto(`${appUrl}/`);
+    await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+    await page.goto(`${appUrl}/?url=${encodeURIComponent(origin() + '/reset-loop')}`);
+    for (let last = -1, now = -2; last !== now;) { // wait until the loop reaches its limit
+      last = now;
+      now = count('/reset-loop');
+      assert.ok(now - before < 25, `${now - before} requests`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return page;
+  };
+  const clicked = await openLoop();
+  const beforeClick = count('/forwarded');
+  await clicked.frames().find((f) => f.url().includes('/reset-loop?t=')).click('#next');
+  await waitFor('/forwarded', beforeClick + 1);
+
+  const typed = await openLoop();
+  const beforeType = count('/forwarded');
+  await typed.click('#url');
+  await typed.evaluate(() => document.getElementById('url').select());
+  await typed.keyboard.type(`${origin()}/forwarding`);
+  await typed.keyboard.press('Enter');
+  await waitFor('/forwarded', beforeType + 1);
+});
+
+test('a page that moves on by a slow timer is not stopped', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/slow-slides'), { waitUntil: 'domcontentloaded' }).catch(() => {});
+  const until = Date.now() + 40_000;
+  let count = 0;
+  while (count < 9 && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 200));
+    count = visits.filter((v) => v.startsWith('/slow-slides')).length;
+  }
+  assert.ok(count >= 9, `${count} slides`);
+});
+
+test('an address with two slashes after our origin stays on the site', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/double-slash'));
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(new URL(page.url()).pathname, `/p/http/127.0.0.1:${port}//foo.test/bar`);
+});
+
+test('an endless loop through the full address stops even when the page is slow', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/slow-full'), { waitUntil: 'domcontentloaded', timeout: 3000 }).catch(() => {});
+  const until = Date.now() + 24_000;
+  while (Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+  const loads = visits.filter((v) => v.startsWith('/slow-full')).length;
+  assert.ok(loads >= 7 && loads <= 9, `${loads} loads`);
+  await page.close();
+});
+
