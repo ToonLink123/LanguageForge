@@ -17,8 +17,11 @@ import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, 
 import { PREFIX, leakRedirect, proxyRequest, proxyUpgrade } from './lib/proxy.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
-// Served for any service worker script request (see the request handler).
-const WORKER_CLEANUP = `self.addEventListener('install', () => self.skipWaiting());
+// Served for any service worker script request (see the request handler). It only works as an
+// update of an existing worker: with no old worker to replace it throws, so a page can never
+// get a new registration (and a script it cached cannot use one to install itself).
+const WORKER_CLEANUP = `if (!self.registration.active && !self.registration.waiting) throw new Error('No service workers here');
+self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));`;
 const PORT = Number(process.env.PORT) || 5050;
 const HOST = process.env.HOST || '127.0.0.1';

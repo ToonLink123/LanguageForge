@@ -75,12 +75,15 @@ test('a Live page cannot leave a service worker registered on the app origin', {
     await withBrowser(async (browser) => {
       const live = await browser.newPage();
       await live.goto(`http://localhost:${app.port}/p/http/127.0.0.1:${sitePort}/`);
-      await live.evaluate(async () => {
+      const outcomes = await live.evaluate(async () => {
         // scope "/" through the passed-through header, default scope, and a file of the app's own.
+        const out = [];
         for (const [url, options] of [['sw.js', { scope: '/' }], ['sw.js', undefined], ['/proxy-rt.js', undefined]]) {
-          try { await navigator.serviceWorker.register(url, options); } catch {}
+          out.push(await navigator.serviceWorker.register(url, options).then(() => 'registered', () => 'rejected'));
         }
+        return out;
       });
+      assert.deepEqual(outcomes, ['rejected', 'rejected', 'rejected']);
       assert.equal(
         await until(async () => (await live.evaluate(() => navigator.serviceWorker.getRegistrations().then((r) => r.length))) === 0),
         true, 'a worker registered from a Live page stays registered',
@@ -94,7 +97,8 @@ test('a Live page cannot leave a service worker registered on the app origin', {
         frame = appPage.frames().find((f) => f !== appPage.mainFrame() && f.url().includes('/p/'));
       }
       assert.ok(frame, 'the live frame did not open');
-      await frame.evaluate((p) => navigator.serviceWorker.register(`/p/http/127.0.0.1:${p}/sw.js`, { scope: '/' }).catch(() => {}), sitePort);
+      const inFrame = await frame.evaluate((p) => navigator.serviceWorker.register(`/p/http/127.0.0.1:${p}/sw.js`, { scope: '/' }).then(() => 'registered', () => 'rejected'), sitePort);
+      assert.equal(inFrame, 'rejected');
       assert.equal(
         await until(async () => (await appPage.evaluate(() => navigator.serviceWorker.getRegistrations().then((r) => r.length))) === 0),
         true, 'a worker registered from the live frame stays registered',
@@ -134,9 +138,9 @@ async function infected(which, register, cache = 'no-store') {
   };
 }
 
-for (const [name, which, script, cache] of [
-  ['a hostile worker that answers the app itself', 'own', (p) => `/p/http/127.0.0.1:${p}/sw.js`, 'no-store'],
-  ['a cached worker with a double-slash address', 'pass', (p) => `http://localhost:${p}//x/p/http/127.0.0.1:${p}/sw.js`, 'public, max-age=31536000'],
+for (const [name, which, script, cache, autoReload] of [
+  ['a hostile worker that answers the app itself', 'own', (p) => `/p/http/127.0.0.1:${p}/sw.js`, 'no-store', false],
+  ['a cached worker with a double-slash address', 'pass', (p) => `http://localhost:${p}//x/p/http/127.0.0.1:${p}/sw.js`, 'public, max-age=31536000', true],
 ]) {
   test(`a browser with ${name} is cleaned up and keeps its settings`, { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
     const site = await infected(which, script, cache);
@@ -156,14 +160,22 @@ for (const [name, which, script, cache] of [
       const app = await startApp({ ALLOW_PRIVATE: '1', PORT: String(site.port) });
       try {
         const q = await browser.newPage();
+        const navigations = [];
+        q.on('framenavigated', (f) => { if (f === q.mainFrame()) navigations.push(Date.now()); });
         await q.goto(`http://localhost:${site.port}/`).catch(() => {});
         assert.equal(
           await until(async () => (await q.evaluate(() => navigator.serviceWorker.getRegistrations().then((r) => r.length)).catch(() => -1)) === 0),
           true, 'the hostile worker stays registered',
         );
-        await q.goto(`http://localhost:${site.port}/`);
-        await q.waitForNetworkIdle();
-        assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+        if (autoReload) {
+          await sleep(1000);
+          assert.equal(navigations.length, 2, `the tab should reload once but navigated ${navigations.length} times`);
+          assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+        } else {
+          await q.goto(`http://localhost:${site.port}/`);
+          await q.waitForNetworkIdle();
+          assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+        }
         assert.equal(await q.evaluate(() => localStorage.getItem('mark')), 'kept');
       } finally {
         app.stop();
@@ -171,3 +183,66 @@ for (const [name, which, script, cache] of [
     });
   });
 }
+
+// A hostile script cached while main served the site, then the fixed app on the same origin.
+// On 6c135a1, registering our worker first gave the page a registration for a moment, and a
+// cached hostile script then installed into it (with a slow install any that followed).
+test('a hostile worker script cached before the fix cannot take over', { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
+  const port = await freePort();
+  const site = http.createServer((req, res) => {
+    if (req.url.includes('.js')) {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/', 'cache-control': 'public, max-age=31536000' });
+      return res.end(HOSTILE.own);
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><title>hostile</title><p>hostile site</p>');
+  });
+  const sitePort = await listen(site);
+  // Stands in for main: serves the site's worker scripts with long-lived headers so the browser caches them.
+  const old = http.createServer((req, res) => {
+    if (req.url.includes('.js')) {
+      res.writeHead(200, { 'content-type': 'text/javascript', 'service-worker-allowed': '/', 'cache-control': 'public, max-age=31536000' });
+      return res.end(HOSTILE.own);
+    }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<!doctype html><title>old</title>');
+  });
+  await new Promise((r) => old.listen(port, '127.0.0.1', r));
+  try {
+    await withBrowser(async (browser) => {
+      const prime = await browser.newPage();
+      await prime.goto(`http://localhost:${port}/`);
+      await prime.evaluate(async (base) => {
+        for (const k of ['fast', 'slow']) await (await fetch(`${base}/${k}.js`)).text();
+      }, `/p/http/127.0.0.1:${sitePort}`);
+      await prime.close();
+      await new Promise((r) => { old.closeAllConnections(); old.close(r); });
+
+      const app = await startApp({ ALLOW_PRIVATE: '1', PORT: String(port) });
+      try {
+        const live = await browser.newPage();
+        await live.goto(`http://localhost:${port}/p/http/127.0.0.1:${sitePort}/`);
+        const attempts = await live.evaluate(async (base) => {
+          const out = [];
+          const go = (u) => navigator.serviceWorker.register(`${base}/${u}.js`, { scope: '/', updateViaCache: 'all' })
+            .then(() => out.push('registered'), () => out.push('rejected'));
+          await go('first');
+          await Promise.all([go('fast'), go('slow')]);
+          return out;
+        }, `/p/http/127.0.0.1:${sitePort}`);
+        await sleep(1500);
+        const appPage = await browser.newPage();
+        await appPage.goto(`http://localhost:${port}/`);
+        await appPage.waitForNetworkIdle();
+        assert.deepEqual(await look(appPage), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+        assert.deepEqual(attempts, ['rejected', 'rejected', 'rejected']);
+      } finally {
+        app.stop();
+      }
+    });
+  } finally {
+    site.closeAllConnections();
+    site.close();
+    try { old.closeAllConnections(); old.close(); } catch {}
+  }
+});
