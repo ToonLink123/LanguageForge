@@ -43,6 +43,21 @@ const site = http.createServer((req, res) => {
     return redirect('/news', { 'set-cookie': 'consent=1; Path=/' });
   }
   if (u.pathname === '/own-host') return html(`<h1>home</h1><script>if (location.host !== '127.0.0.1:${port}') location.href = '${origin()}' + location.pathname;</script>`);
+  const hostCheck = (address) => `<script>if (location.host !== '127.0.0.1:${port}') location.href = '${origin()}' + ${address};</script>`;
+  if (u.pathname === '/always-new') return html(`<h1>always new</h1><button onclick="document.title = 'works'">x</button>${hostCheck("'/always-new?t=' + Math.random()")}`);
+  if (u.pathname === '/in-turns') return html(`<h1>in turns</h1>${hostCheck("'/in-turns/next?t=' + Math.random()")}`);
+  if (u.pathname === '/in-turns/next') return html("<h1>next</h1><script>location.href = '/in-turns?t=' + Math.random()</script>");
+  if (u.pathname === '/slow') return void setTimeout(redirect, 700, '/slow/home');
+  if (u.pathname === '/slow/home') return void setTimeout(html, 700, `<h1>slow</h1>${hostCheck("'/slow'")}`);
+  if (u.pathname === '/with-state') {
+    return html(`<h1>start</h1><button>sign in</button><script>document.querySelector('button').onclick = () => {
+      sessionStorage.state = location.href;
+      location.href = 'http://localhost:${port}/provider?redirect_uri=' + encodeURIComponent('${origin()}/returned') + '&state=' + encodeURIComponent(location.href);
+    };</script>`);
+  }
+  if (u.pathname === '/provider') return redirect(`${u.searchParams.get('redirect_uri')}?state=${encodeURIComponent(u.searchParams.get('state'))}`);
+  if (u.pathname === '/returned') return html("<h1></h1><script>document.querySelector('h1').textContent = new URLSearchParams(location.search).get('state') === sessionStorage.state ? 'signed in' : 'state mismatch'</script>");
+  if (u.pathname === '/climber') return html(`<h1>climber</h1><button onclick="history.pushState({}, '', 'https://bank.test/login')">x</button>`);
   if (u.pathname.startsWith('/single')) return html(`<h1>${u.pathname}</h1><button onclick="history.pushState({}, '', '/single/two')">next</button>`);
   if (u.pathname === '/elsewhere') return html(`<script>location.replace('http://localhost:${port}/news')</script>`);
   res.writeHead(404);
@@ -104,4 +119,60 @@ test('the app shows the address of a page that changed it without loading', opti
   const frame = await page.waitForFrame((f) => f.url().includes('/p/http/'));
   await (await frame.waitForSelector('button')).click();
   await shown(`${origin()}/single/two`);
+});
+
+test('a site that never stops sending itself on is left standing, and works', options, async () => {
+  const context = await browser.createBrowserContext();
+  const run = async (path, heading) => {
+    const page = await context.newPage();
+    await page.goto(`http://localhost:${app.port}/`);
+    await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+    await page.goto(`http://localhost:${app.port}/?url=${encodeURIComponent(origin() + path)}`);
+    const loads = () => visits.filter((v) => v.startsWith(path)).length;
+    for (let before = -1; before !== loads();) {
+      before = loads();
+      assert.ok(before < 25, `${path}: ${before} requests`);
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    const frame = page.frames().find((f) => f.url().includes('/p/http/'));
+    assert.equal(await frame.$eval('h1', (h) => h.textContent), heading);
+    return frame;
+  };
+  visits.length = 0;
+  const [frame] = await Promise.all([run('/always-new', 'always new'), run('/slow', 'slow'), run('/in-turns', 'in turns')]);
+  assert.equal(await frame.evaluate(() => { document.querySelector('button').click(); return document.title; }), 'works');
+  await context.close();
+});
+
+test('a sign-in gets the state back that the page sent', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/with-state'));
+  await page.click('button');
+  await settled(page, 'signed in');
+});
+
+test('the address field follows the page also when it has the focus, but not to another site', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(`http://localhost:${app.port}/`);
+  await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+  const field = () => page.$eval('#url', (e) => e.value);
+  const openInLive = async (path) => {
+    await page.goto(`http://localhost:${app.port}/?url=${encodeURIComponent(origin() + path)}`);
+    const frame = await page.waitForFrame((f) => f.url().endsWith(path));
+    await frame.waitForSelector('button');
+    await new Promise((r) => setTimeout(r, 600));
+    await page.focus('#url');
+    return { frame, press: async () => { await frame.evaluate(() => document.querySelector('button').click()); await new Promise((r) => setTimeout(r, 600)); } };
+  };
+  const single = await openInLive('/single');
+  await single.press();
+  assert.equal(await field(), `${origin()}/single/two`);
+  await page.keyboard.type('x'); // another address is being typed
+  const typed = await field();
+  await single.frame.evaluate(() => history.pushState({}, '', '/single/three'));
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(await field(), typed);
+  const climber = await openInLive('/climber');
+  await climber.press();
+  assert.equal(await field(), `${origin()}/climber`);
 });
