@@ -15,6 +15,15 @@ const empty = $('empty'), stage = $('stage'), pagesEl = $('pages'), drop = $('dr
 const interactBtn = $('interact'), readBtn = $('read'), backBtn = $('back'), forgetBtn = $('forget'), typeDialog = $('typeDialog');
 const liveBtn = $('live'), scanSel = $('scanEvery'), liveFrame = $('liveFrame');
 
+// A live page once could leave a service worker on this origin, scoped to "/". Worker scripts
+// are refused now; remove any registration such a page left behind.
+navigator.serviceWorker?.getRegistrations?.().then((regs) => {
+  for (const reg of regs) {
+    const script = (reg.active ?? reg.waiting ?? reg.installing)?.scriptURL;
+    if (script && new URL(script).pathname.startsWith('/p/')) reg.unregister();
+  }
+}).catch(() => {});
+
 // ---------- preferences ----------
 const PREFS_KEY = 'lens-translate';
 const prefs = (() => { try { return JSON.parse(localStorage.getItem(PREFS_KEY)) ?? {}; } catch { return {}; } })();

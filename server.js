@@ -70,6 +70,10 @@ const server = http.createServer(async (req, res) => {
   let u;
   try { u = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
   try {
+    // A page shown in Live shares this origin with the app, and a worker registered from it
+    // could answer for the whole app. No page on this origin may register one: the app has
+    // none of its own, and the browser marks the script fetch with this header.
+    if (req.headers['service-worker'] === 'script') throw new HttpError(403, 'Service workers are not allowed on this origin');
     // Asked for by a live page, which means its own site's "/" or "/api/…", not ours.
     const to = leakRedirect(req, u);
     if (to) { res.writeHead(307, { location: to }); return void res.end(); }
