@@ -9,7 +9,7 @@ npm install
 npm start          # http://localhost:5050
 ```
 
-Needs Node 20+ and Chrome, Edge or Chromium (set `CHROME_PATH` if it isn't found).
+Needs Node 22.17+ and Chrome, Edge or Chromium (set `CHROME_PATH` if it isn't found).
 
 The translation model needs **WebGPU** and downloads once, about 500 MB. Where it can't run, Chrome's built-in translator (Chrome 138+) takes over; **Settings → Model** picks it from the start.
 
