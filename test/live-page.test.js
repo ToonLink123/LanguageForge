@@ -96,7 +96,7 @@ after(async () => {
   site.close();
 });
 const options = { skip: !findBrowser() && 'no browser', timeout: 60_000 };
-const live = (path) => `http://localhost:${app.port}/p/http/127.0.0.1:${port}${path}`;
+const live = (path) => `http://localhost:${app.live}/p/http/127.0.0.1:${port}${path}`;
 const settled = (page, text) => page.waitForFunction((t) => document.querySelector('h1')?.textContent === t, { timeout: 10_000 }, text);
 
 test('a Next.js page starts in Live, and signing in leads back to it', options, async () => {
@@ -123,7 +123,7 @@ test('a script that goes to another site stays in Live', options, async () => {
   const page = await browser.newPage();
   await page.goto(live('/elsewhere'));
   await settled(page, 'please confirm');
-  assert.equal(page.url(), `http://localhost:${app.port}/p/http/localhost:${port}/news`);
+  assert.equal(page.url(), `http://localhost:${app.live}/p/http/localhost:${port}/news`);
 });
 
 test('the app shows the address of a page that changed it without loading', options, async () => {

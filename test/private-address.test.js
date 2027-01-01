@@ -36,9 +36,9 @@ const PRIVATE = ['127.0.0.1', 'localhost', '127.1', '2130706433', '0x7f.1', '[::
 test('Live mode refuses private addresses, for pages and for WebSockets', async () => {
   hits = 0;
   for (const host of PRIVATE) {
-    const page = await fetch(`http://localhost:${guarded.port}/p/http/${host}:${port}/`);
+    const page = await fetch(`http://localhost:${guarded.live}/p/http/${host}:${port}/`);
     assert.equal(page.status, 403, `page ${host}`);
-    assert.equal((await handshake(guarded.port, `/p/http/${host}:${port}/`)).status, 403, `socket ${host}`);
+    assert.equal((await handshake(guarded.live, `/p/http/${host}:${port}/`)).status, 403, `socket ${host}`);
   }
   assert.equal(hits, 0);
 });
@@ -65,7 +65,7 @@ test('the capture browser\'s connections refuse private addresses', async () => 
 
 test('a live page\'s WebSocket reaches the site as if opened there', async () => {
   const path = `/p/http/127.0.0.1:${port}/chat?x=1&__lens_origin=${encodeURIComponent('https://site.test')}`;
-  const { status, headers, socket } = await handshake(open.port, path, { cookie: 'other=2; lens_live_sid=1', 'sec-websocket-protocol': 'v1' });
+  const { status, headers, socket } = await handshake(open.live, path, { cookie: 'other=2; lens_live_sid=1', 'sec-websocket-protocol': 'v1' });
   assert.equal(status, 101);
   assert.equal(seen.url, '/chat?x=1');
   assert.equal(seen.headers.origin, 'https://site.test');
@@ -80,7 +80,7 @@ test('a live page\'s WebSocket reaches the site as if opened there', async () =>
 
 test('other websites can\'t open WebSockets through the app', async () => {
   const path = `/p/http/127.0.0.1:${port}/`;
-  assert.equal((await handshake(open.port, path, { origin: 'https://evil.example' })).status, 403);
-  assert.equal((await handshake(open.port, path, { origin: '' })).status, 403);
-  assert.equal((await handshake(open.port, '/elsewhere')).status, 404);
+  assert.equal((await handshake(open.live, path, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await handshake(open.live, path, { origin: '' })).status, 403);
+  assert.equal((await handshake(open.live, '/elsewhere')).status, 404);
 });

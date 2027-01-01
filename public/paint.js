@@ -229,10 +229,12 @@ export function layoutGroup(item, text, lang) {
   };
 }
 
-export function paintGroup(item, text, lang) {
-  const laid = layoutGroup(item, text, lang);
-  if (item.bubble) {
-    const mask = bubbleMask(item.bubble, item.bg);
+export const paintGroup = (item, text, lang) => paintLaid(item, layoutGroup(item, text, lang));
+
+/** Draws what layoutGroup returned into a block mountGroup added. */
+export function paintLaid(item, laid) {
+  if (laid.bubble) {
+    const mask = bubbleMask(laid.bubble, laid.bg);
     mask.className = 'bmask';
     mask.title = item.text;
     item.el.append(mask);
@@ -243,9 +245,9 @@ export function paintGroup(item, text, lang) {
     place(d, line);
     d.style.fontSize = `${line.fs}px`;
     d.style.lineHeight = `${line.h}px`;
-    d.style.padding = `0 ${item.m}px`;
-    if (item.align === 'center') d.style.textAlign = 'center';
-    if (item.rtl) d.dir = 'rtl';
+    d.style.padding = `0 ${laid.pad}px`;
+    if (laid.center) d.style.textAlign = 'center';
+    if (laid.rtl) d.dir = 'rtl';
     d.textContent = line.text;
     d.title = item.text;
     item.el.append(d);

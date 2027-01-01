@@ -33,9 +33,12 @@ Only what is near the screen is read and translated. Changing a language doesn't
 - Vercel's fair-use guidelines ban proxies, so the deployed site has no Live mode.
 - Single-page apps that route by the address bar may not load: use another mode.
 - Bot checks can't be passed through the proxy: use the bookmark.
-- WebSockets a page opens go through the server as well. Those opened inside a web worker connect directly.
+- WebSockets and the requests a page's scripts make (fetch, XHR, beacons, events) go through the server, web workers and blank frames included: the browser enforces that with a policy on every Live response. Images, scripts, frames and forms still load from other sites directly, as before.
 - Ads and trackers are answered with an empty response. `LIVE_BLOCK=0` turns that off.
-- Live pages run on the app's origin: only open sites you trust.
+- PDFs opened in Live download instead of showing: the browser shows no PDF in the sandboxed frame.
+- Live pages run on an origin of their own, a second port on the same host name (the startup line says which). A site opened in Live can't reach the app, its window or the logins Interact saved.
+- Sites opened in Live can still read **each other's** Live data, so don't sign in to anything sensitive there. A hostile page in Live can also read non-HttpOnly cookies of other programs on localhost through a blank frame.
+- After a page that hangs, opening another takes about 12 s, with a message (Chrome and Edge only: in Firefox an endless script still freezes the app).
 
 **Interact** (default on Vercel) shows a snapshot; taps are clicked on the real site, and tapping a text field lets you type. Each tap renders the page again, which takes a few seconds.
 
@@ -58,6 +61,8 @@ Translates images on the site itself, in your own browser, so it also works behi
 
 Run `HOST=0.0.0.0 npm start` (Windows PowerShell: `$env:HOST='0.0.0.0'; npm start`) and open the printed address on the phone. Translation needs HTTPS there, for example `cloudflared tunnel --url http://localhost:5050`. Where PLaMo doesn't start, Chrome's translator is used (Android: Chrome 161+).
 
+Live mode needs an address of its own, so through a tunnel it needs a second tunnel to the Live port printed at startup, with `PUBLIC_URL` and `PUBLIC_LIVE_URL` set to the two addresses. Without them Live is off there and Interact is used.
+
 ## Deploy to Vercel
 
 Import the repo, or run `npx vercel deploy`. No settings needed.
@@ -71,6 +76,9 @@ Import the repo, or run `npx vercel deploy`. No settings needed.
 |---|---|---|
 | `PORT` | `5050` | HTTP port |
 | `HOST` | `127.0.0.1` | `0.0.0.0` opens it to your network |
+| `LIVE_PORT` | `PORT` + 10000 | Port for Live mode's own origin; the next nine are tried if it is taken. If none is free, Live is off |
+| `PUBLIC_URL` | — | Public address of the app when it is behind a tunnel or port mapping |
+| `PUBLIC_LIVE_URL` | — | Public address of Live pages (a second tunnel); needed with `PUBLIC_URL`, or Live is off there |
 | `CHROME_PATH` | auto | Browser used for rendering |
 | `MAX_PAGE_HEIGHT` | `30000`, Vercel `20000` | Longer pages are cut (CSS px) |
 | `MAX_CONCURRENT` | `2`, Vercel `1` | Parallel captures |

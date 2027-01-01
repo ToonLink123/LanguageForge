@@ -57,8 +57,9 @@ const look = (page) => page.evaluate(async () => ({
   app: !!document.querySelector('#form'),
   registrations: (await navigator.serviceWorker.getRegistrations()).length,
   controller: navigator.serviceWorker.controller?.scriptURL ?? null,
-  config: await (await fetch('/api/config')).text(),
+  config: await (await fetch('/api/config')).json(),
 })).catch((e) => ({ error: e.message }));
+const config = (app, origin) => ({ proxy: true, app: origin, live: `http://localhost:${app.live}` });
 
 test('a Live page cannot leave a service worker registered on the app origin', { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
   const site = http.createServer((req, res) => {
@@ -74,7 +75,7 @@ test('a Live page cannot leave a service worker registered on the app origin', {
   try {
     await withBrowser(async (browser) => {
       const live = await browser.newPage();
-      await live.goto(`http://localhost:${app.port}/p/http/127.0.0.1:${sitePort}/`);
+      await live.goto(`http://localhost:${app.live}/p/http/127.0.0.1:${sitePort}/`);
       const outcomes = await live.evaluate(async () => {
         // scope "/" through the passed-through header, default scope, and a file of the app's own.
         const out = [];
@@ -106,7 +107,7 @@ test('a Live page cannot leave a service worker registered on the app origin', {
       await appPage.waitForNetworkIdle();
       const clean = await until(async () => {
         const s = await look(appPage);
-        return s.registrations === 0 && s.controller === null && s.config === '{"proxy":true}';
+        return s.registrations === 0 && s.controller === null && JSON.stringify(s.config) === JSON.stringify(config(app, `http://localhost:${app.port}`));
       });
       assert.equal(clean, true, 'a worker is left on the app origin');
     });
@@ -170,11 +171,11 @@ for (const [name, which, script, cache, autoReload] of [
         if (autoReload) {
           await sleep(1000);
           assert.equal(navigations.length, 2, `the tab should reload once but navigated ${navigations.length} times`);
-          assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+          assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: config(app, `http://localhost:${site.port}`) });
         } else {
           await q.goto(`http://localhost:${site.port}/`);
           await q.waitForNetworkIdle();
-          assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+          assert.deepEqual(await look(q), { app: true, registrations: 0, controller: null, config: config(app, `http://localhost:${site.port}`) });
         }
         assert.equal(await q.evaluate(() => localStorage.getItem('mark')), 'kept');
       } finally {
@@ -221,7 +222,7 @@ test('a hostile worker script cached before the fix cannot take over', { skip: !
       const app = await startApp({ ALLOW_PRIVATE: '1', PORT: String(port) });
       try {
         const live = await browser.newPage();
-        await live.goto(`http://localhost:${port}/p/http/127.0.0.1:${sitePort}/`);
+        await live.goto(`http://localhost:${app.live}/p/http/127.0.0.1:${sitePort}/`);
         const attempts = await live.evaluate(async (base) => {
           const out = [];
           const go = (u) => navigator.serviceWorker.register(`${base}/${u}.js`, { scope: '/', updateViaCache: 'all' })
@@ -234,7 +235,7 @@ test('a hostile worker script cached before the fix cannot take over', { skip: !
         const appPage = await browser.newPage();
         await appPage.goto(`http://localhost:${port}/`);
         await appPage.waitForNetworkIdle();
-        assert.deepEqual(await look(appPage), { app: true, registrations: 0, controller: null, config: '{"proxy":true}' });
+        assert.deepEqual(await look(appPage), { app: true, registrations: 0, controller: null, config: config(app, `http://localhost:${port}`) });
         assert.deepEqual(attempts, ['rejected', 'rejected', 'rejected']);
       } finally {
         app.stop();

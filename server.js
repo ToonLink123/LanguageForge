@@ -14,12 +14,12 @@ const CROSS_ORIGIN_FILES = new Set([
   '/paddle-worker.js', '/bubble-worker.js', '/translate-worker.js',
 ]);
 import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, findBrowser, proxyImage } from './lib/core.js';
-import { PREFIX, leakRedirect, proxyRequest, proxyUpgrade } from './lib/proxy.js';
+import { createLiveServer, originsFor, startLive } from './lib/live-server.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
-// Served for any service worker script request (see the request handler). It only works as an
-// update of an existing worker: with no old worker to replace it throws, so a page can never
-// get a new registration (and a script it cached cannot use one to install itself).
+// Served for any service worker script request on this origin (see the request handler). It only
+// works as an update of an existing worker: with no old worker to replace it throws, so a page
+// can never get a new registration (and a script it cached cannot use one to install itself).
 const WORKER_CLEANUP = `if (!self.registration.active && !self.registration.waiting) throw new Error('No service workers here');
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));`;
@@ -35,6 +35,13 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.json': 'application/json; charset=utf-8',
 };
+
+/** False for a request another origin's page sent, the Live origin included. */
+function fromApp({ headers }) {
+  const site = headers['sec-fetch-site']; // missing on plain http over the network
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  try { return !headers.origin || new URL(headers.origin).host === headers.host; } catch { return false; }
+}
 
 function sendJson(res, status, body) {
   res.writeHead(status, { ...BASE_HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -54,12 +61,14 @@ async function readJson(req) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null'); } catch { throw new HttpError(400, 'Bad JSON body'); }
 }
 
-async function serveStatic(pathname, req, res) {
+async function serveStatic(pathname, req, res, extra = {}) {
   let rel;
   try { rel = decodeURIComponent(pathname); } catch { throw new HttpError(400, 'Bad path'); }
   if (rel.endsWith('/')) rel += 'index.html';
   const file = path.join(ROOT, path.normalize(rel));
   if (!file.startsWith(ROOT + path.sep)) throw new HttpError(403, 'Forbidden');
+  // Made for other websites (the bookmark); from Live, on our own host, it would share our storage.
+  if (rel === '/engine.html' && req.headers['sec-fetch-site'] === 'same-site') throw new HttpError(403, 'Forbidden');
   let data;
   try { data = await readFile(file); } catch { throw new HttpError(404, 'Not found'); }
   res.writeHead(200, {
@@ -68,18 +77,22 @@ async function serveStatic(pathname, req, res) {
     // Small files; no-store guarantees a reload never mixes old and new modules.
       'cache-control': 'no-store',
       ...(CROSS_ORIGIN_FILES.has(rel) && { 'cross-origin-resource-policy': 'cross-origin' }),
+      ...(rel === '/index.html' && { 'content-security-policy': "frame-ancestors 'none'" }),
+      ...extra,
     });
   res.end(req.method === 'HEAD' ? undefined : data);
 }
 
-const server = http.createServer(async (req, res) => {
+// Live pages share the app's host name, and cookies ignore the port: one could plant so many that
+// Node's usual limit (16 KB of headers) turns the app away. Browsers keep up to about 740 KB per host.
+const server = http.createServer({ maxHeaderSize: 1 << 20 }, async (req, res) => {
   let u;
   try { u = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
   try {
-    // A page shown in Live shares this origin with the app, and a worker registered from it
-    // could answer for the whole app. The app has none of its own: every worker script
-    // request gets one that unregisters itself. Answering 403 would leave a hostile worker
-    // registered from an earlier version in place, because a failed update check keeps it.
+    // Live pages used to be served here, and a worker registered from one could answer for the
+    // whole app. The app has none of its own: every worker script request gets one that
+    // unregisters itself. Answering 403 would leave a hostile worker from an earlier version in
+    // place, because a failed update check keeps it.
     if (req.headers['service-worker'] === 'script') {
       res.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
@@ -88,12 +101,11 @@ const server = http.createServer(async (req, res) => {
       });
       return void res.end(WORKER_CLEANUP);
     }
-    // Asked for by a live page, which means its own site's "/" or "/api/…", not ours.
-    const to = leakRedirect(req, u);
-    if (to) { res.writeHead(307, { location: to }); return void res.end(); }
-    // Live mode: the rewriting proxy (any method: forms, XHR).
-    if (u.pathname.startsWith(PREFIX)) return void (await proxyRequest(req, res, u));
-    if (u.pathname === '/api/config') return void sendJson(res, 200, { proxy: true });
+    if (u.pathname.startsWith('/api/') && !fromApp(req)) throw new HttpError(403, 'Only the app itself can use this');
+    if (u.pathname === '/api/config') {
+      const origins = originsFor(req.headers.host);
+      return void sendJson(res, 200, { proxy: !!origins.live, ...origins });
+    }
     const isCapturePost = req.method === 'POST' && u.pathname === '/api/capture';
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isCapturePost) throw new HttpError(405, 'Method not allowed');
     if (u.pathname === '/api/capture') {
@@ -122,15 +134,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Live mode: WebSockets that proxied pages open (public/proxy-rt.js sends them here).
-server.on('upgrade', (req, socket, head) => {
-  let u = null;
-  try { u = new URL(req.url, 'http://localhost'); } catch {}
-  if (!u?.pathname.startsWith(PREFIX)) return void socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-  proxyUpgrade(req, socket, head, u).catch((e) => { console.error(e); socket.destroy(); });
-});
+const liveServer = createLiveServer(serveStatic);
 
-server.listen(PORT, HOST, () => {
+server.listen(PORT, HOST, async () => {
+  const livePort = await startLive(liveServer, { port: PORT, host: HOST });
   const shown = HOST === '0.0.0.0' || HOST === '127.0.0.1' ? 'localhost' : HOST;
   console.log(`Lens Translate running at http://${shown}:${PORT}`);
   if (HOST === '0.0.0.0') {
@@ -138,6 +145,7 @@ server.listen(PORT, HOST, () => {
       for (const n of nets ?? []) if (n.family === 'IPv4' && !n.internal) console.log(`  on your network: http://${n.address}:${PORT}`);
     }
   }
+  console.log(livePort ? `Live mode on port ${livePort}` : 'Live mode is off: no free port for it. Set LIVE_PORT.');
   console.log(`Renderer: ${findBrowser() ?? 'NOT FOUND - set CHROME_PATH'}`);
 });
 

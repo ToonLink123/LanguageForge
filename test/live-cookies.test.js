@@ -49,7 +49,7 @@ after(async () => {
   site.closeAllConnections();
   site.close();
 });
-const url = (path) => `http://localhost:${app.port}${path}`;
+const url = (path) => `http://localhost:${app.live}${path}`;
 const live = (path) => url(`/p/http/127.0.0.1:${port}${path}`);
 const browserTest = { skip: !findBrowser() && 'no browser', timeout: 60_000 };
 
@@ -81,7 +81,7 @@ test('a site\'s Set-Cookie is stored under the Live prefix', async () => {
 
 test('a WebSocket carries only Live\'s cookies, under the site\'s own names', async () => {
   const path = `/p/http/127.0.0.1:${port}/chat?__lens_origin=${encodeURIComponent('https://site.test')}`;
-  const { status, headers, socket } = await handshake(app.port, path, { cookie: 'dev=1; lens_live_sid=9; lens_live___Host-xs=2; lens-Host-old=8' });
+  const { status, headers, socket } = await handshake(app.live, path, { cookie: 'dev=1; lens_live_sid=9; lens_live___Host-xs=2; lens-Host-old=8' });
   assert.equal(status, 101);
   assert.equal(wsCookie, 'sid=9; __Host-xs=2');
   assert.deepEqual(headers['set-cookie'], [`lens_live_ws=1; Path=/p/http/127.0.0.1:${port}/`]);
