@@ -14,7 +14,14 @@
   const real = realPage();
   // What relative addresses start from: the page's <base>, else the page, which pushState can move.
   const base = () => me?.dataset.base ?? realPage();
-  window.__lensProxy = { real: real.href };
+  // The address the proxy actually loaded: the app reads it instead of location, which a page can
+  // point at another site while it loads (Navigation API intercept, history from a blank frame).
+  Object.defineProperty(window, '__lensProxy', { value: Object.freeze({ real: real.href }), configurable: false, writable: false });
+  // A proxied path only stays proxied once dot segments are resolved: ".../x/../../../" becomes
+  // the app's own "/" in a browser, not a live page.
+  const isProxied = (value) => {
+    try { return PROXIED.test(value) && PROXIED.test(new URL(value, location.origin).pathname); } catch { return false; }
+  };
 
   // A page that checks its own address can find /p/… wrong for ever and reload without end.
   // After a few loads in a row its scripts stay off: a policy added here covers what follows.
@@ -40,7 +47,7 @@
   const toProxy = (value) => {
     if (value == null) return value;
     const s = String(value).trim();
-    if (!s || SKIP.test(s) || PROXIED.test(s)) return value;
+    if (!s || SKIP.test(s) || isProxied(s)) return value;
     try {
       // Relative addresses resolve against the real page, not against /p/…
       const u = new URL(s, base());
@@ -106,21 +113,55 @@
   // through a slow redirect: after a few such moves that nobody asked for, the page stays until the
   // visitor does something in it. One move fewer than above, where its scripts would be turned off.
   const MOVES = RELOADS - 1;
-  const frame = window.frameElement ?? {}; // outlives the pages shown in it
+  // The counts outlive the pages they are about: on the frame that shows them, or in sessionStorage
+  // for a live page opened in a tab of its own, where there is no frame.
+  const store = window.frameElement
+    ? { get: (k) => window.frameElement[k] ?? 0, set: (k, n) => { window.frameElement[k] = n; } }
+    : {
+      get: (k) => { try { return Number(sessionStorage.getItem(k)) || 0; } catch { return 0; } },
+      set: (k, n) => { try { sessionStorage.setItem(k, String(n)); } catch {} },
+    };
   const started = performance.now();
-  let moves = frame.lensMoves ?? 0; // made by the pages before this one
-  frame.lensMoves = 0;
+  let moves = store.get('lensMoves'); // moves to another site made by the pages before this one
+  let rels = store.get('lensRels'); // in-site moves through our origin, e.g. a relative address
+  store.set('lensMoves', 0);
+  store.set('lensRels', 0);
+  let self = ''; // the address this script is opening itself, not another move
   window.navigation?.addEventListener('navigate', (e) => {
     if (e.destination.sameDocument) return;
-    const asked = e.userInitiated || navigator.userActivation?.isActive;
-    if (asked || (moves < MOVES && performance.now() - started > WITHIN)) moves = frame.lensMoves = 0;
-    frame.lensMoves = Math.max(frame.lensMoves, moves); // the next page carries on counting
     const to = new URL(e.destination.url);
-    if (!e.cancelable || e.formData || e.downloadRequest != null || !/^https?:$/.test(to.protocol) || to.origin === location.origin) return;
+    if (self && to.href === self) { self = ''; return; }
+    const asked = e.userInitiated || navigator.userActivation?.isActive;
+    if (asked || (moves < MOVES && performance.now() - started > WITHIN)) moves = 0;
+    if (asked || (rels < MOVES && performance.now() - started > WITHIN)) rels = 0;
+    // The next page carries on counting.
+    store.set('lensMoves', Math.max(store.get('lensMoves'), moves));
+    store.set('lensRels', Math.max(store.get('lensRels'), rels));
+    if (!e.cancelable || e.formData || e.downloadRequest != null || !/^https?:$/.test(to.protocol)) return;
+    const here = location.pathname + location.search + location.hash;
+    if (to.origin === location.origin) {
+      if (isProxied(to.pathname)) { // a live page's own address: the browser's move, if it is not a reload
+        if (to.pathname + to.search + to.hash === here || asked || e.navigationType === 'traverse') return;
+        if (rels >= MOVES) return void e.preventDefault();
+        store.set('lensRels', rels + 1);
+        return;
+      }
+      // A relative address that reaches our origin is the site's path: send it to the site's page,
+      // not to whatever page of the app has that path.
+      e.preventDefault();
+      const site = toProxy(new URL(to.pathname + to.search, real).href) + to.hash;
+      if (rels >= MOVES || site === here) return;
+      store.set('lensRels', asked ? 0 : rels + 1);
+      self = new URL(site, location.href).href;
+      location[e.navigationType === 'replace' ? 'replace' : 'assign'](site);
+      return;
+    }
     e.preventDefault();
-    const target = PROXIED.test(to.pathname) ? to.pathname + to.search + to.hash : toProxy(to.href);
-    if (moves >= MOVES || target === location.pathname + location.search + location.hash) return;
-    frame.lensMoves = moves + 1;
+    // A site that builds its address from location.pathname names one of our proxied paths.
+    const target = isProxied(to.pathname) ? to.pathname + to.search + to.hash : toProxy(to.href);
+    if (moves >= MOVES || target === here) return;
+    store.set('lensMoves', moves + 1);
+    self = new URL(target, location.href).href;
     location[e.navigationType === 'replace' ? 'replace' : 'assign'](target);
   });
   for (const fn of ['pushState', 'replaceState']) {

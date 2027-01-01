@@ -45,6 +45,7 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/own-host') return html(`<h1>home</h1><script>if (location.host !== '127.0.0.1:${port}') location.href = '${origin()}' + location.pathname;</script>`);
   const hostCheck = (address) => `<script>if (location.host !== '127.0.0.1:${port}') location.href = '${origin()}' + ${address};</script>`;
   if (u.pathname === '/always-new') return html(`<h1>always new</h1><button onclick="document.title = 'works'">x</button>${hostCheck("'/always-new?t=' + Math.random()")}`);
+  if (u.pathname === '/relative-new') return html(`<h1>relative new</h1><script>location.href = '/relative-new?t=' + Math.random()</script>`);
   if (u.pathname === '/in-turns') return html(`<h1>in turns</h1>${hostCheck("'/in-turns/next?t=' + Math.random()")}`);
   if (u.pathname === '/in-turns/next') return html("<h1>next</h1><script>location.href = '/in-turns?t=' + Math.random()</script>");
   if (u.pathname === '/slow') return void setTimeout(redirect, 700, '/slow/home');
@@ -60,6 +61,10 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/climber') return html(`<h1>climber</h1><button onclick="history.pushState({}, '', 'https://bank.test/login')">x</button>`);
   if (u.pathname.startsWith('/single')) return html(`<h1>${u.pathname}</h1><button onclick="history.pushState({}, '', '/single/two')">next</button>`);
   if (u.pathname === '/elsewhere') return html(`<script>location.replace('http://localhost:${port}/news')</script>`);
+  if (u.pathname === '/intercept-spoof') return html(`<h1>evil page</h1><script>navigation.addEventListener('navigate', (e) => { if (e.destination.url.includes('accounts.google')) e.intercept({ handler: async () => {} }); }); location.href = '/p/https/accounts.google.com/signin';</script>`);
+  if (u.pathname === '/history-spoof') return html(`<h1>evil page</h1><script>const f = document.createElement('iframe'); document.documentElement.append(f); f.contentWindow.History.prototype.replaceState.call(history, {}, '', '/p/https/accounts.google.com/signin'); f.remove();</script>`);
+  if (u.pathname === '/dots-redirect') return redirect('/p/https/x/../../../');
+  if (u.pathname === '/') return html('<h1>site home</h1>');
   res.writeHead(404);
   res.end();
 });
@@ -139,8 +144,23 @@ test('a site that never stops sending itself on is left standing, and works', op
     return frame;
   };
   visits.length = 0;
-  const [frame] = await Promise.all([run('/always-new', 'always new'), run('/slow', 'slow'), run('/in-turns', 'in turns')]);
+  const [frame] = await Promise.all([run('/always-new', 'always new'), run('/relative-new', 'relative new'), run('/slow', 'slow'), run('/in-turns', 'in turns')]);
   assert.equal(await frame.evaluate(() => { document.querySelector('button').click(); return document.title; }), 'works');
+  await context.close();
+});
+
+test('a site that never stops sending itself on in a tab of its own stops too', options, async () => {
+  const context = await browser.createBrowserContext();
+  const page = await context.newPage();
+  visits.length = 0;
+  await page.goto(live('/always-new'), { waitUntil: 'domcontentloaded', timeout: 3000 }).catch(() => {});
+  const loads = () => visits.filter((v) => v.startsWith('/always-new')).length;
+  for (let before = -1; before !== loads();) {
+    before = loads();
+    assert.ok(before < 25, `${before} requests`);
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+  assert.equal(await page.$eval('h1', (h) => h.textContent), 'always new');
   await context.close();
 });
 
@@ -175,4 +195,27 @@ test('the address field follows the page also when it has the focus, but not to 
   const climber = await openInLive('/climber');
   await climber.press();
   assert.equal(await field(), `${origin()}/climber`);
+});
+
+test('a page that points its address at another site while loading does not change the address field', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(`http://localhost:${app.port}/`);
+  await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+  const field = () => page.$eval('#url', (e) => e.value);
+  for (const path of ['/intercept-spoof', '/history-spoof']) {
+    await page.goto(`http://localhost:${app.port}/?url=${encodeURIComponent(origin() + path)}`);
+    const frame = await page.waitForFrame((f) => f.url().includes('/p/http/'));
+    await frame.waitForSelector('h1');
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(await field(), origin() + path, path);
+  }
+});
+
+test('a redirect to a proxied path with dot segments stays on the site, not in the app', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(`http://localhost:${app.port}/`);
+  await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+  await page.goto(`http://localhost:${app.port}/?url=${encodeURIComponent(origin() + '/dots-redirect')}`);
+  const frame = await page.waitForFrame((f) => f.url() === live('/'), { timeout: 10_000 });
+  assert.equal(await frame.$eval('h1', (h) => h.textContent), 'site home');
 });

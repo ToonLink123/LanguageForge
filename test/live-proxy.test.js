@@ -23,6 +23,9 @@ test('addresses are rewritten whatever the markup around them', () => {
     '<i style="font:&quot;F&quot;;background:url(&quot;/i.png&quot;)">': '<i style="font:&quot;F&quot;;background:url(&quot;/p/https/site.test/i.png&quot;)">',
     '<img srcset="/w_1,h_2/a.jpg 1x, /w_3,h_4/a.jpg 2x">': '<img srcset="/p/https/site.test/w_1,h_2/a.jpg 1x, /p/https/site.test/w_3,h_4/a.jpg 2x">',
     [`<meta http-equiv="refresh" content="0; url='/next'">`]: '<meta http-equiv="refresh" content="0; url=/p/https/site.test/next">',
+    // Dot segments in a proxied-looking path resolve to the app in a browser: it is the site's own path.
+    '<a href="/p/https/x/../../../">': '<a href="/p/https/site.test/">',
+    '<a href="/p/https/site.test/other">': '<a href="/p/https/site.test/other">',
   };
   for (const [html, want] of Object.entries(cases)) assert.equal(part(html), want);
 });
@@ -97,6 +100,13 @@ test('a site sees its own address as the one to return to, and every other value
 test('a site that sends the visitor back to our address ends up at its page', async () => {
   const r = await fetch(url(`/p/http/127.0.0.1:${port}/to?${encodeURIComponent(url('/p/https/site.test/page?a=1'))}`), { redirect: 'manual' });
   assert.equal(r.headers.get('location'), '/p/https/site.test/page?a=1');
+});
+
+test('a redirect to a proxied path with dot segments is sent to the site, not left for the app', async () => {
+  for (const to of ['/p/https/x/../../../', '/p/https/x/../../../?url=https://evil.site/']) {
+    const r = await fetch(url(`/p/http/127.0.0.1:${port}/to?${encodeURIComponent(to)}`), { redirect: 'manual' });
+    assert.equal(r.headers.get('location'), `/p/http/127.0.0.1:${port}/${to.slice('/p/https/x/../../../'.length)}`);
+  }
 });
 
 test('JSON sent as text/html stays as it is', async () => {
