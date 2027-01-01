@@ -124,39 +124,149 @@ test('scripts on a live page see only the site\'s own cookies, without the Live 
   }
 });
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 test('the Cookie Store API hides the Live prefix and other programs\' cookies', browserTest, async () => {
   const context = await browser.createBrowserContext();
   try {
     const page = await openLive(context, '/page');
-    const r = await page.evaluate(async () => {
+    await page.evaluate(() => {
       document.cookie = '__Host-dc=1; Path=/; Secure';
       document.cookie = 'plain=4; Path=/';
-      const changes = [];
-      cookieStore.addEventListener('change', (e) => changes.push([...e.changed.map((c) => c.name), ...e.deleted.map((c) => c.name)]));
-      let onchange = null;
-      cookieStore.onchange = (e) => { onchange = e.changed.map((c) => c.name); };
+      window.changes = [];
+      window.onchanges = [];
+      window.removedCalls = [];
+      window.change = (e) => {
+        e.preventDefault();
+        window.changes.push({
+          names: [...e.changed.map((c) => c.name), ...e.deleted.map((c) => c.name)],
+          type: e.type,
+          targetOk: e.target === cookieStore,
+          trusted: e.isTrusted,
+          stamp: typeof e.timeStamp,
+          bubbles: typeof e.bubbles,
+        });
+      };
+      cookieStore.addEventListener('change', window.change);
+      cookieStore.onchange = (e) => window.onchanges.push(e.changed.map((c) => c.name));
+      window.removed = () => window.removedCalls.push(1);
+      cookieStore.addEventListener('change', window.removed);
+      cookieStore.removeEventListener('change', window.removed);
+    });
+    await sleep(400); // Chrome has to be watching before the first change
+    const cdp = await page.createCDPSession();
+    await cdp.send('Network.setCookie', { name: 'dev2', value: '1', domain: 'localhost', path: '/' });
+    await sleep(300);
+    assert.deepEqual(await page.evaluate(() => window.changes), []);
+
+    const events = await page.evaluate(async () => {
       document.cookie = 'evt=7';
       await new Promise((r) => setTimeout(r, 100));
-      const firstOnchange = onchange;
+      const onchanges = window.onchanges.slice();
       document.cookie = 'evt=; Max-Age=0';
       await new Promise((r) => setTimeout(r, 100));
-      const beforeCs = changes.slice();
+      return { changes: window.changes.slice(), onchanges, removed: window.removedCalls.length };
+    });
+    assert.deepEqual(events.changes.map((c) => c.names), [['evt'], ['evt']]);
+    for (const c of events.changes) {
+      assert.equal(c.type, 'change');
+      assert.equal(c.targetOk, true);
+      assert.equal(c.trusted, true);
+      assert.equal(c.stamp, 'number');
+      assert.equal(c.bubbles, 'boolean');
+    }
+    assert.deepEqual(events.onchanges, [['evt']]);
+    assert.equal(events.removed, 0);
+
+    const r = await page.evaluate(async () => {
       const names = (await cookieStore.getAll()).map((c) => c.name).sort();
       const host = (await cookieStore.get('__Host-dc'))?.value;
       await cookieStore.set({ name: 'cs', value: '6' });
       const withCs = await (await fetch('/api')).json();
       await cookieStore.delete({ name: 'cs' });
       const without = await (await fetch('/api')).json();
-      return { changes: beforeCs, onchange: firstOnchange, names, host, withCs: withCs.cookie, without: without.cookie };
+      return { names, host, withCs: withCs.cookie, without: without.cookie };
     });
-    assert.deepEqual(r.changes, [['evt'], ['evt']]);
-    assert.deepEqual(r.onchange, ['evt']);
     assert.deepEqual(r.names, ['__Host-dc', 'plain']);
     assert.equal(r.host, '1');
     assert.deepEqual(r.withCs.split('; ').sort(), ['__Host-dc=1', 'cs=6', 'plain=4']);
     assert.deepEqual(r.without.split('; ').sort(), ['__Host-dc=1', 'plain=4']);
   } finally {
     await context.close();
+  }
+});
+
+test('the Cookie Store API accepts string and options call forms', browserTest, async () => {
+  const context = await browser.createBrowserContext();
+  try {
+    const page = await openLive(context, '/page');
+    const r = await page.evaluate(async () => {
+      const rec = (c) => (c ? `${c.name}=${c.value}` : null);
+      await cookieStore.set('s1', '1');
+      await cookieStore.set({ name: 's2', value: '2' });
+      const out = {
+        setStr: rec(await cookieStore.get('s1')),
+        setOpts: rec(await cookieStore.get({ name: 's2' })),
+        getStr: rec(await cookieStore.get('s1')),
+        getOpts: rec(await cookieStore.get({ name: 's2' })),
+        getAllStr: (await cookieStore.getAll('s1')).map(rec),
+        getAllOpts: (await cookieStore.getAll({ name: 's2' })).map(rec),
+        all: (await cookieStore.getAll()).map(rec).sort(),
+      };
+      await cookieStore.delete('s1');
+      out.delStr = rec(await cookieStore.get('s1'));
+      await cookieStore.delete({ name: 's2' });
+      out.delOpts = rec(await cookieStore.get('s2'));
+      document.cookie = 'dc=3';
+      await cookieStore.delete('dc');
+      out.delDoc = rec(await cookieStore.get('dc'));
+      out.sent = (await (await fetch('/api')).json()).cookie;
+      return out;
+    });
+    assert.equal(r.getStr, 's1=1');
+    assert.equal(r.setOpts, 's2=2');
+    assert.equal(r.getOpts, 's2=2');
+    assert.deepEqual(r.getAllStr, ['s1=1']);
+    assert.deepEqual(r.getAllOpts, ['s2=2']);
+    assert.deepEqual(r.all, ['s1=1', 's2=2']);
+    assert.equal(r.delStr, null);
+    assert.equal(r.delOpts, null);
+    assert.equal(r.delDoc, null);
+    assert.equal(r.sent, null);
+  } finally {
+    await context.close();
+  }
+});
+
+test('empty cookie assignments are ignored and nameless cookies still work', browserTest, async () => {
+  {
+    const context = await browser.createBrowserContext();
+    try {
+      const page = await openLive(context, '/page');
+      const r = await page.evaluate(async () => {
+        document.cookie = 'a=1';
+        document.cookie = '';
+        return { doc: document.cookie, head: (await (await fetch('/api')).json()).cookie };
+      });
+      assert.equal(r.doc, 'a=1');
+      assert.equal(r.head, 'a=1');
+    } finally {
+      await context.close();
+    }
+  }
+  for (const [value, expected] of [['v', 'v'], ['=w', 'w']]) {
+    const context = await browser.createBrowserContext();
+    try {
+      const page = await openLive(context, '/page');
+      const r = await page.evaluate(async (v) => {
+        document.cookie = v;
+        return { doc: document.cookie, head: (await (await fetch('/api')).json()).cookie };
+      }, value);
+      assert.equal(r.doc, expected);
+      assert.equal(r.head, expected);
+    } finally {
+      await context.close();
+    }
   }
 });
 
@@ -175,6 +285,11 @@ test('cookies a site sets with Set-Cookie round-trip under their own names', bro
     assert.ok(r.visible.split('; ').includes('plain=4'), r.visible);
     assert.deepEqual(r.names, ['__HOST-H', '__Secure-s', 'plain']); // HttpOnly stays hidden from scripts
     assert.deepEqual(r.sent.split('; ').sort(), ['__HOST-H=2', '__Host-h=1', '__Secure-s=3', 'plain=4']);
+    const afterDelete = await page.evaluate(async () => {
+      await cookieStore.delete('plain');
+      return (await (await fetch('/api')).json()).cookie;
+    });
+    assert.deepEqual(afterDelete.split('; ').sort(), ['__HOST-H=2', '__Host-h=1', '__Secure-s=3']);
   } finally {
     await context.close();
   }

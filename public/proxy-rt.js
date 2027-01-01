@@ -130,12 +130,16 @@
         .map((p) => p.trim())
         .filter((p) => p.startsWith(COOKIE_PREFIX))
         .map((p) => p.slice(COOKIE_PREFIX.length))
+        .map((p) => (p.startsWith('=') ? p.slice(1) : p))
+        .filter(Boolean)
         .join('; ');
     },
     set(value) {
-      const [pair, ...attrs] = String(value).split(';');
+      const [rawPair, ...attrs] = String(value).split(';');
+      const pair = rawPair.trim();
+      if (!/[^=]/.test(pair)) return; // nothing the browser would store
       const kept = attrs.filter((a) => !/^\s*(domain|path|partitioned)\b/i.test(a));
-      cookie.set.call(this, [`${COOKIE_PREFIX}${pair.trim()}`, ...kept, ` Path=${cookieScope}`].join('; '));
+      cookie.set.call(this, [`${COOKIE_PREFIX}${pair}`, ...kept, ` Path=${cookieScope}`].join('; '));
     },
   });
 
@@ -146,37 +150,54 @@
     const { get, getAll, set } = proto;
     const ours = (c) => c.name.startsWith(COOKIE_PREFIX);
     const shown = (c) => ({ ...c, name: c.name.slice(COOKIE_PREFIX.length) });
-    proto.get = function (name) {
-      return get.call(this, COOKIE_PREFIX + name).then((c) => (c && ours(c) ? shown(c) : undefined));
+    const options = (arg) => (typeof arg === 'string' ? { name: arg } : arg ?? {});
+    proto.get = function (arg) {
+      const o = options(arg);
+      if (o.name == null) {
+        return getAll.call(this, o).then((list) => { const c = list.find(ours); return c ? shown(c) : undefined; });
+      }
+      return get.call(this, { ...o, name: COOKIE_PREFIX + o.name }).then((c) => (c && ours(c) ? shown(c) : undefined));
     };
-    proto.getAll = function (options) {
-      const asked = options?.name == null ? options : { ...options, name: COOKIE_PREFIX + options.name };
+    proto.getAll = function (arg) {
+      if (arg == null) return getAll.call(this).then((list) => list.filter(ours).map(shown));
+      const o = options(arg);
+      const asked = o.name == null ? o : { ...o, name: COOKIE_PREFIX + o.name };
       return getAll.call(this, asked).then((list) => list.filter(ours).map(shown));
     };
-    proto.set = function (options) {
-      const { name, domain, partitioned, ...rest } = options ?? {};
+    proto.set = function (arg, value) {
+      const o = typeof arg === 'string' ? { name: arg, value } : arg ?? {};
+      const { name, domain, partitioned, ...rest } = o;
       return set.call(this, { ...rest, name: COOKIE_PREFIX + name, path: cookieScope });
     };
-    proto.delete = function (options) {
+    proto.delete = function (arg) {
       // A site's cookie lives on the proxy's path, which delete() can't name: expire it here instead.
-      document.cookie = `${options?.name}=; Max-Age=0`;
+      document.cookie = `${options(arg).name}=; Max-Age=0`;
       return Promise.resolve();
     };
     const addListener = proto.addEventListener;
     const removeListener = proto.removeEventListener;
     const listeners = new WeakMap();
+    const seen = new WeakMap(); // event -> whether it carries any of our cookies
     const wrapper = (store, listener) => {
       let byStore = listeners.get(listener);
       if (!byStore) listeners.set(listener, byStore = new WeakMap());
       let w = byStore.get(store);
       if (!w) {
         w = (event) => {
-          const changed = event.changed.filter(ours).map(shown);
-          const deleted = event.deleted.filter(ours).map(shown);
-          if (!changed.length && !deleted.length) return;
-          const e = Object.create(event, { changed: { value: changed }, deleted: { value: deleted } });
-          if (typeof listener === 'function') listener.call(store, e);
-          else listener.handleEvent?.(e);
+          if (!seen.has(event)) {
+            const changed = event.changed.filter(ours).map(shown);
+            const deleted = event.deleted.filter(ours).map(shown);
+            if (changed.length || deleted.length) {
+              Object.defineProperties(event, {
+                changed: { value: changed, configurable: true },
+                deleted: { value: deleted, configurable: true },
+              });
+              seen.set(event, true);
+            } else seen.set(event, false);
+          }
+          if (!seen.get(event)) return;
+          if (typeof listener === 'function') listener.call(store, event);
+          else listener.handleEvent?.(event);
         };
         byStore.set(store, w);
       }
