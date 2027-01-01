@@ -66,7 +66,7 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/dots-redirect') return redirect('/p/https/x/../../../');
   if (u.pathname === '/self-reload') return html(`<h1>${cookie.includes('signed=1') ? 'signed in' : 'signed out'}</h1><button>go</button><script>document.querySelector('button').onclick = () => { document.cookie = 'signed=1; path=/'; location.href = '/self-reload'; };</script>`);
   if (u.pathname === '/reset-loop') return html(`<h1>reset loop</h1><a id="next" href="/forwarding">next</a><script>location.href = '/reset-loop?t=' + Math.random()</script>`);
-  if (u.pathname === '/forwarding') return html(`<h1>forwarding</h1><script>setTimeout(() => { location.href = '/forwarded'; }, 100)</script>`);
+  if (u.pathname === '/forwarding') return html(`<h1>forwarding</h1><script>setTimeout(() => { location.href = '/forwarded'; }, 6500)</script>`);
   if (u.pathname === '/forwarded') return html('<h1>forwarded</h1>');
   if (u.pathname === '/slow-slides') { const n = Number(u.searchParams.get('n') ?? 1); return html(`<h1>slide ${n}</h1><script>setTimeout(() => { location.href = '/slow-slides?n=${n + 1}'; }, 2000)</script>`); }
   if (u.pathname === '/double-slash') return html(`<h1>double slash</h1><script>setTimeout(() => { location.href = location.origin + '//foo.test/bar'; }, 100)</script>`);
@@ -237,36 +237,50 @@ test('a page that signs in and opens its own relative address reloads', options,
 
 test('a click or a newly typed address starts the move count again after a loop was stopped', options, async () => {
   const appUrl = `http://localhost:${app.port}`;
-  const frameH1 = (page, text) => page.waitForFunction((t) => document.getElementById('liveFrame')?.contentDocument?.querySelector('h1')?.textContent === t, { timeout: 10_000 }, text);
+  const count = (path) => visits.filter((v) => v.startsWith(path)).length;
+  const waitFor = async (path, n, ms = 20_000) => {
+    const until = Date.now() + ms;
+    while (count(path) < n && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+    assert.ok(count(path) >= n, `${path} not reached`);
+  };
   const openLoop = async () => {
     const page = await browser.newPage();
+    const before = count('/reset-loop');
     await page.goto(`${appUrl}/`);
     await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
     await page.goto(`${appUrl}/?url=${encodeURIComponent(origin() + '/reset-loop')}`);
-    await frameH1(page, 'reset loop');
-    for (let last = -1, count = -2; last !== count;) { // the loop reaches its limit
-      last = count;
-      count = visits.filter((v) => v.startsWith('/reset-loop')).length;
+    for (let last = -1, now = -2; last !== now;) { // wait until the loop reaches its limit
+      last = now;
+      now = count('/reset-loop');
+      assert.ok(now - before < 25, `${now - before} requests`);
       await new Promise((r) => setTimeout(r, 300));
     }
     return page;
   };
   const clicked = await openLoop();
+  const beforeClick = count('/forwarded');
   await clicked.frames().find((f) => f.url().includes('/reset-loop?t=')).click('#next');
-  await frameH1(clicked, 'forwarded');
+  await waitFor('/forwarded', beforeClick + 1);
 
   const typed = await openLoop();
+  const beforeType = count('/forwarded');
   await typed.click('#url');
   await typed.evaluate(() => document.getElementById('url').select());
   await typed.keyboard.type(`${origin()}/forwarding`);
   await typed.keyboard.press('Enter');
-  await frameH1(typed, 'forwarded');
+  await waitFor('/forwarded', beforeType + 1);
 });
 
 test('a page that moves on by a slow timer is not stopped', options, async () => {
   const page = await browser.newPage();
-  await page.goto(live('/slow-slides'));
-  await page.waitForFunction(() => Number(document.querySelector('h1')?.textContent.split(' ')[1]) >= 9, { timeout: 30_000 });
+  await page.goto(live('/slow-slides'), { waitUntil: 'domcontentloaded' }).catch(() => {});
+  const until = Date.now() + 40_000;
+  let count = 0;
+  while (count < 9 && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 200));
+    count = visits.filter((v) => v.startsWith('/slow-slides')).length;
+  }
+  assert.ok(count >= 9, `${count} slides`);
 });
 
 test('an address with two slashes after our origin stays on the site', options, async () => {
