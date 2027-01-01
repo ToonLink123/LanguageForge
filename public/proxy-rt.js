@@ -136,7 +136,7 @@
     if (self && to.href === self) { self = ''; return; }
     const asked = e.userInitiated || navigator.userActivation?.isActive;
     const elapsed = performance.now() - started;
-    if (asked || (moves < MOVES && elapsed > SLOW)) moves = 0;
+    if (asked || (moves < MOVES && elapsed > WITHIN)) moves = 0;
     if (asked || (rels < MOVES && elapsed > SLOW)) rels = 0;
     // The next page carries on counting; a page the visitor moved on from starts again.
     store.set('lensMoves', asked ? 0 : moves);

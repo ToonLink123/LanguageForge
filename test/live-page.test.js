@@ -70,6 +70,11 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/forwarded') return html('<h1>forwarded</h1>');
   if (u.pathname === '/slow-slides') { const n = Number(u.searchParams.get('n') ?? 1); return html(`<h1>slide ${n}</h1><script>setTimeout(() => { location.href = '/slow-slides?n=${n + 1}'; }, 2000)</script>`); }
   if (u.pathname === '/double-slash') return html(`<h1>double slash</h1><script>setTimeout(() => { location.href = location.origin + '//foo.test/bar'; }, 100)</script>`);
+  if (u.pathname === '/slow-full') return html(`<h1>slow full</h1><script src="/slow-jump?v=${Math.random()}"></script>`);
+  if (u.pathname === '/slow-jump') return void setTimeout(() => {
+    res.writeHead(200, { 'content-type': 'text/javascript' });
+    res.end(`location.href = '${origin()}/slow-full?t=' + Math.random()`);
+  }, 2000);
   if (u.pathname === '/bar') return html('<h1>bar</h1>');
   if (u.pathname === '/') return html('<h1>site home</h1>');
   res.writeHead(404);
@@ -288,5 +293,15 @@ test('an address with two slashes after our origin stays on the site', options, 
   await page.goto(live('/double-slash'));
   await new Promise((r) => setTimeout(r, 800));
   assert.equal(new URL(page.url()).pathname, `/p/http/127.0.0.1:${port}//foo.test/bar`);
+});
+
+test('an endless loop through the full address stops even when the page is slow', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/slow-full'), { waitUntil: 'domcontentloaded' }).catch(() => {});
+  const until = Date.now() + 24_000;
+  while (Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+  const loads = visits.filter((v) => v.startsWith('/slow-full')).length;
+  assert.ok(loads >= 7 && loads <= 9, `${loads} loads`);
+  await page.close();
 });
 
