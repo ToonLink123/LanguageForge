@@ -9,18 +9,21 @@ export async function listen(server) {
   return server.address().port;
 }
 
-/** Starts server.js on a free port; returns { port, stop }. */
-export async function startApp(env = {}) {
+/** Starts server.js on a free port; returns { port, stop, out }. */
+export async function startApp(env = {}, args = []) {
   const probe = net.createServer();
   const port = await listen(probe);
   await new Promise((r) => probe.close(r));
-  const child = spawn(process.execPath, ['server.js'], {
+  const child = spawn(process.execPath, [...args, 'server.js'], {
     cwd: new URL('..', import.meta.url),
     env: { ...process.env, ALLOW_PRIVATE: '', HOST: '127.0.0.1', PORT: String(port), ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await once(child.stdout, 'data');
-  return { port, stop: () => child.kill() };
+  const app = { port, out: '', stop: () => child.kill() };
+  const ready = new Promise((resolve) => child.stdout.once('data', resolve));
+  child.stdout.on('data', (d) => { app.out += d; });
+  await ready;
+  return app;
 }
 
 /** Sends a WebSocket handshake; resolves { status, headers, socket, head }. */
