@@ -421,7 +421,8 @@ function afterCapture(input, manifest) {
     browse.history.push(input.prev);
     Object.assign(browse, { url: manifest.url, actions: [] });
   } else if (input.actions?.length) {
-    browse.actions = input.actions; // same page, new state (menu, form, flipped page)
+    // Same page, new state (menu, form, flipped page). `on`: see runActions in lib/core.js.
+    browse.actions = input.actions.map((a, i) => (manifest.hits?.[i] ? { ...a, on: manifest.hits[i] } : a));
   } else {
     Object.assign(browse, { url: manifest.url, actions: [] });
   }
