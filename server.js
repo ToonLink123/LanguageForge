@@ -17,6 +17,12 @@ import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, 
 import { PREFIX, leakRedirect, proxyRequest, proxyUpgrade } from './lib/proxy.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+// Served for any service worker script request (see the request handler). It only works as an
+// update of an existing worker: with no old worker to replace it throws, so a page can never
+// get a new registration (and a script it cached cannot use one to install itself).
+const WORKER_CLEANUP = `if (!self.registration.active && !self.registration.waiting) throw new Error('No service workers here');
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));`;
 const PORT = Number(process.env.PORT) || 5050;
 const HOST = process.env.HOST || '127.0.0.1';
 
@@ -70,6 +76,18 @@ const server = http.createServer(async (req, res) => {
   let u;
   try { u = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
   try {
+    // A page shown in Live shares this origin with the app, and a worker registered from it
+    // could answer for the whole app. The app has none of its own: every worker script
+    // request gets one that unregisters itself. Answering 403 would leave a hostile worker
+    // registered from an earlier version in place, because a failed update check keeps it.
+    if (req.headers['service-worker'] === 'script') {
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'service-worker-allowed': '/',
+      });
+      return void res.end(WORKER_CLEANUP);
+    }
     // Asked for by a live page, which means its own site's "/" or "/api/…", not ours.
     const to = leakRedirect(req, u);
     if (to) { res.writeHead(307, { location: to }); return void res.end(); }
@@ -78,7 +96,19 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/config') return void sendJson(res, 200, { proxy: true });
     const isCapturePost = req.method === 'POST' && u.pathname === '/api/capture';
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isCapturePost) throw new HttpError(405, 'Method not allowed');
-    if (u.pathname === '/api/capture') return void sendJson(res, 200, await captureManifest(u.searchParams, await readJson(req)));
+    if (u.pathname === '/api/capture') {
+      // The visitor pressed Stop, closed the tab or left the page: stop the capture.
+      const ac = new AbortController();
+      const gone = () => { if (!res.writableEnded) ac.abort(); };
+      res.on('close', gone);
+      try {
+        const manifest = await captureManifest(u.searchParams, await readJson(req), ac.signal);
+        if (!res.destroyed) sendJson(res, 200, manifest);
+      } finally {
+        res.off('close', gone);
+      }
+      return;
+    }
     if (u.pathname === '/api/img') {
         const { type, buf, headers } = await proxyImage(u.searchParams, req);
         res.writeHead(200, { ...BASE_HEADERS, 'content-type': type, 'cache-control': 'public, max-age=86400', ...headers });
