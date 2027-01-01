@@ -1,5 +1,5 @@
 /* Translation overlays. Used by the app page and injected into pages shown in
-   Live mode (proxied, same-origin frames), so keep it self-contained. */
+   Live mode (proxied, on Live's own origin), so keep it self-contained. */
 .sentinel { position: absolute; left: 0; right: 0; pointer-events: none; }
 
 .tgroup { display: contents; }

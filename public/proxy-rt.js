@@ -1,7 +1,7 @@
 // Runs first inside every page shown in Live mode (injected by lib/proxy.js).
 // Scripts on the page build addresses at run time (fetch('/api/…'), img.src =
 // 'https://cdn…'); this rewrites them to go through /p/<scheme>/<host>/… too,
-// so they keep working and stay same-origin with the app.
+// so they keep working and stay same-origin with our Live page.
 // The first part also runs in the page's web workers (see workerRuntime in lib/proxy.js).
 (() => {
   const window = globalThis;
