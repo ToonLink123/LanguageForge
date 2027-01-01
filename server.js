@@ -96,7 +96,19 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === '/api/config') return void sendJson(res, 200, { proxy: true });
     const isCapturePost = req.method === 'POST' && u.pathname === '/api/capture';
     if (req.method !== 'GET' && req.method !== 'HEAD' && !isCapturePost) throw new HttpError(405, 'Method not allowed');
-    if (u.pathname === '/api/capture') return void sendJson(res, 200, await captureManifest(u.searchParams, await readJson(req)));
+    if (u.pathname === '/api/capture') {
+      // The visitor pressed Stop, closed the tab or left the page: stop the capture.
+      const ac = new AbortController();
+      const gone = () => { if (!res.writableEnded) ac.abort(); };
+      res.on('close', gone);
+      try {
+        const manifest = await captureManifest(u.searchParams, await readJson(req), ac.signal);
+        if (!res.destroyed) sendJson(res, 200, manifest);
+      } finally {
+        res.off('close', gone);
+      }
+      return;
+    }
     if (u.pathname === '/api/img') {
         const { type, buf, headers } = await proxyImage(u.searchParams, req);
         res.writeHead(200, { ...BASE_HEADERS, 'content-type': type, 'cache-control': 'public, max-age=86400', ...headers });
