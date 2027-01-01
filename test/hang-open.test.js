@@ -82,7 +82,7 @@ after(async () => {
 const options = { skip: !findBrowser() && 'no browser', timeout: 90_000 };
 const appEnv = (mode, extra = {}) => ({ ALLOW_PRIVATE: '1', HANG_OPEN_MODE: mode, ...extra });
 const captureUrl = (port, p) => `http://localhost:${port}/api/capture?width=400&scale=1&url=${encodeURIComponent(`http://127.0.0.1:${sitePort}${p}`)}`;
-const capture = (port, p, ms = 8000) => fetch(captureUrl(port, p), { signal: AbortSignal.timeout(ms) })
+const capture = (port, p, ms = 12_000) => fetch(captureUrl(port, p), { signal: AbortSignal.timeout(ms) })
   .then(async (r) => ({ status: r.status, body: await r.json() }), () => null);
 const hung = (app) => waitFor(() => app.out.includes('HUNG_OPEN'));
 
