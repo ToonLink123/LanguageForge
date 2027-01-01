@@ -2,14 +2,17 @@
 // Scripts on the page build addresses at run time (fetch('/api/…'), img.src =
 // 'https://cdn…'); this rewrites them to go through /p/<scheme>/<host>/… too,
 // so they keep working and stay same-origin with the app.
+// The first part also runs in the page's web workers (see workerRuntime in lib/proxy.js).
 (() => {
+  const window = globalThis;
+  const document = window.document; // none in a worker
   if (window.__lensProxy) return;
   const PREFIX = '/p/';
   const PROXIED = /^\/p\/https?\/[^/]/; // and not a path of the site's own, like /p/some-post
-  const me = document.currentScript;
+  const me = document?.currentScript;
   const realPage = () => {
     const m = location.pathname.match(/^\/p\/(https?)\/([^/]+)(\/.*)?$/);
-    return m ? new URL(`${m[1]}://${m[2]}${m[3] ?? '/'}${location.search}${location.hash}`) : new URL(me?.dataset.real ?? location.href);
+    return m ? new URL(`${m[1]}://${m[2]}${m[3] ?? '/'}${location.search}${location.hash}`) : new URL(me?.dataset.real ?? window.__lensPage ?? location.href); // __lensPage: a blob worker
   };
   const real = realPage();
   // What relative addresses start from: the page's <base>, else the page, which pushState can move.
@@ -26,7 +29,7 @@
   // A page that checks its own address can find /p/… wrong for ever and reload without end.
   // After a few loads in a row its scripts stay off: a policy added here covers what follows.
   const RELOADS = 8, WITHIN = 10_000; // loads, ms
-  if (parent === top) {
+  if (document && parent.parent === top) { // the site's own page, in ours (live.html), in the app
     try {
       const key = 'lens-loads';
       const page = location.pathname + location.search;
@@ -43,6 +46,8 @@
     } catch {}
   }
 
+  const HERE = new URL(location.origin); // location.host is empty in a blob worker
+  const PRE = document ? '' : HERE.origin; // and its relative addresses have no base
   const SKIP = /^(#|javascript:|mailto:|tel:|data:|blob:|about:|sms:)/i;
   const toProxy = (value) => {
     if (value == null) return value;
@@ -53,7 +58,7 @@
       const u = new URL(s, base());
       if (u.origin === location.origin) return value;
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return value;
-      return `${PREFIX}${u.protocol.slice(0, -1)}/${u.host}${u.pathname}${u.search}${u.hash}`;
+      return `${PRE}${PREFIX}${u.protocol.slice(0, -1)}/${u.host}${u.pathname}${u.search}${u.hash}`;
     } catch {
       return value;
     }
@@ -83,10 +88,31 @@
     navigator.sendBeacon = (url, data) => origBeacon(toProxy(url), data);
   }
   // These refuse, or can't read, another origin than the page's.
-  for (const name of ['EventSource', 'Worker', 'SharedWorker']) {
+  if (window.EventSource) {
+    window.EventSource = new Proxy(window.EventSource, {
+      construct: (Cls, [url, ...rest], target) => Reflect.construct(Cls, [toProxy(url), ...rest], target),
+    });
+  }
+  // The server puts this script in front of a worker's own. It never sees one built from a blob:
+  // that is done here. Where neither happens, the page's policy refuses direct connections.
+  const blobs = new Map(); // blob: address -> Blob
+  const { createObjectURL, revokeObjectURL } = URL;
+  URL.createObjectURL = function (blob) {
+    const url = createObjectURL.call(URL, blob);
+    if (/javascript|ecmascript|^$/i.test(blob.type ?? 'x')) blobs.set(url, blob);
+    return url;
+  };
+  URL.revokeObjectURL = function (url) { blobs.delete(String(url)); revokeObjectURL.call(URL, url); };
+  const workerUrl = (url, options) => {
+    const blob = blobs.get(String(url));
+    if (!blob || options?.type === 'module') return toProxy(url);
+    const first = `self.__lensPage=${JSON.stringify(String(base()))};importScripts(${JSON.stringify(`${location.origin}/proxy-rt.js`)});`;
+    return createObjectURL.call(URL, new Blob([first, blob], { type: 'text/javascript' }));
+  };
+  for (const name of ['Worker', 'SharedWorker']) {
     if (!window[name]) continue;
     window[name] = new Proxy(window[name], {
-      construct: (Cls, [url, ...rest], target) => Reflect.construct(Cls, [toProxy(url), ...rest], target),
+      construct: (Cls, [url, options], target) => Reflect.construct(Cls, [name === 'Worker' ? workerUrl(url, options) : toProxy(url), options], target),
     });
   }
   // WebSockets go through the server too: a direct one would carry our origin and none of the
@@ -95,13 +121,15 @@
     let u;
     try { u = new URL(String(url), base()); } catch { return url; } // the constructor reports it
     if (!/^(ws|http)s?:$/.test(u.protocol)) return url;
-    if (u.host === location.host && !PROXIED.test(u.pathname)) u = new URL(u.pathname + u.search, real); // built from location.host
-    const path = u.host === location.host ? u.pathname : `${PREFIX}${/^(wss|https):$/.test(u.protocol) ? 'https' : 'http'}/${u.host}${u.pathname}`;
-    return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}${u.search}${u.search ? '&' : '?'}__lens_origin=${encodeURIComponent(real.origin)}`;
+    if (u.host === HERE.host && !PROXIED.test(u.pathname)) u = new URL(u.pathname + u.search, real); // built from location.host
+    const path = u.host === HERE.host ? u.pathname : `${PREFIX}${/^(wss|https):$/.test(u.protocol) ? 'https' : 'http'}/${u.host}${u.pathname}`;
+    return `${HERE.protocol === 'https:' ? 'wss:' : 'ws:'}//${HERE.host}${path}${u.search}${u.search ? '&' : '?'}__lens_origin=${encodeURIComponent(real.origin)}`;
   };
   window.WebSocket = new Proxy(window.WebSocket, {
     construct: (Socket, [url, ...rest], target) => Reflect.construct(Socket, [toSocket(url), ...rest], target),
   });
+  if (!document) return;
+
   // New windows open inside the live view instead.
   window.open = function (url) {
     if (url) location.assign(toProxy(url));
@@ -186,6 +214,7 @@
   // stored under a name prefix only Live reads (COOKIE_PREFIX there): cookies of other programs on
   // this host stay hidden, and scripts here see the site's own names.
   const COOKIE_PREFIX = 'lens_live_';
+  const partitioned = !!me && 'partitioned' in me.dataset;
   const cookieScope = `${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`;
   const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
   Object.defineProperty(Document.prototype, 'cookie', {
@@ -203,7 +232,8 @@
       const [rawPair, ...attrs] = String(value).split(';');
       const pair = rawPair.trim();
       if (!/[^=]/.test(pair)) return; // nothing the browser would store
-      const kept = attrs.filter((a) => !/^\s*(domain|path|partitioned)\b/i.test(a));
+      const kept = attrs.filter((a) => !(partitioned ? /^\s*(domain|path|partitioned|samesite|secure)\b/i : /^\s*(domain|path|partitioned)\b/i).test(a));
+      if (partitioned) kept.push(' SameSite=None', ' Secure', ' Partitioned');
       cookie.set.call(this, [`${COOKIE_PREFIX}${pair}`, ...kept, ` Path=${cookieScope}`].join('; '));
     },
   });
@@ -231,8 +261,8 @@
     };
     proto.set = function (arg, value) {
       const o = typeof arg === 'string' ? { name: arg, value } : arg ?? {};
-      const { name, domain, partitioned, ...rest } = o;
-      return set.call(this, { ...rest, name: COOKIE_PREFIX + name, path: cookieScope });
+      const { name, domain, partitioned: _ignored, ...rest } = o;
+      return set.call(this, { ...rest, name: COOKIE_PREFIX + name, path: cookieScope, ...(partitioned ? { sameSite: 'none', partitioned: true } : {}) });
     };
     proto.delete = function (arg) {
       // A site's cookie lives on the proxy's path, which delete() can't name: expire it here instead.
