@@ -55,6 +55,10 @@ const shop = http.createServer((req, res) => {
     return send(res, 'account', '<script>setInterval(() => { document.cookie = "login=visitor-A; path=/; max-age=3600"; }, 50)</script>account');
   }
   if (u.pathname === '/login') return send(res, 'login', button(`http://127.0.0.1:${otherPort}/idp`));
+  if (u.pathname === '/alert-tab') return send(res, 'shown', '<script>window.open("/alert")</script>');
+  if (u.pathname === '/alert') return send(res, 'alert', '<script>alert(1)</script>');
+  if (u.pathname === '/busy-tab') return send(res, 'shown', '<script>window.open("/busy")</script>');
+  if (u.pathname === '/busy') return send(res, 'busy', '<script>while (true) {}</script>');
   if (u.pathname === '/b') return send(res, `sees: ${req.headers.cookie ?? 'no login'}`);
   send(res, u.pathname.slice(1));
 });
@@ -152,4 +156,17 @@ test('a stopped capture wipes localStorage of a tab on another site in the share
     .then(async (r) => ({ status: r.status, body: await r.json() }));
   assert.equal(next.status, 200);
   assert.equal(next.body.title, 'token: none');
+});
+
+test('a tab opened on the shared Vercel profile that alerts or loops does not hold the capture', { skip: !findBrowser() && 'no browser', timeout: 90_000 }, async () => {
+  for (const path of ['/alert-tab', '/busy-tab']) {
+    const at = Date.now();
+    const r = await getCapture(`http://127.0.0.1:${shopPort}${path}`);
+    assert.equal(r.status, 200, `${path}: ${r.body.error}`);
+    assert.equal(r.body.title, 'shown');
+    assert.ok(Date.now() - at < 15_000, `${path} took ${Date.now() - at} ms`);
+  }
+  const next = await getCapture(`http://127.0.0.1:${shopPort}/b`);
+  assert.equal(next.status, 200);
+  assert.equal(next.body.title, 'sees: no login');
 });
