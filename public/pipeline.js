@@ -157,9 +157,9 @@ async function readMissedBubbles({ ocr, src, stale }, pg, t, groups, onFresh) {
 }
 
 // ---------- translation of one block ----------
-// Small MT models sometimes loop ("R//////…"): collapse runs and cap the length.
+// Small MT models sometimes loop ("R//////…"): collapse runs (not digits: 10000) and cap the length.
 export function cleanOutput(out, src, lang) {
-  let t = out.replace(/(.)\1{3,}/gu, '$1$1$1').replace(/(\b\S+\b)( \1\b){2,}/giu, '$1').trim();
+  let t = out.replace(/(\P{N})\1{3,}/gu, '$1$1$1').replace(/(\b\S+\b)( \1\b){2,}/giu, '$1').trim();
   // English runs 3-5x longer than Chinese/Japanese in characters.
   const max = Math.max(60, src.length * (lang?.dense ? 10 : 4));
   if (t.length > max) t = `${t.slice(0, max).replace(/\s+\S*$/, '')}…`;

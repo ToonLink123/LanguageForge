@@ -56,7 +56,7 @@ Translates images on the site itself, in your own browser, so it also works behi
 
 ## Phones
 
-Run `HOST=0.0.0.0 npm start` and open the printed address on the phone. Translation needs HTTPS there, for example `cloudflared tunnel --url http://localhost:5050`. Where PLaMo doesn't start, Chrome's translator is used (Android: Chrome 161+).
+Run `HOST=0.0.0.0 npm start` (Windows PowerShell: `$env:HOST='0.0.0.0'; npm start`) and open the printed address on the phone. Translation needs HTTPS there, for example `cloudflared tunnel --url http://localhost:5050`. Where PLaMo doesn't start, Chrome's translator is used (Android: Chrome 161+).
 
 ## Deploy to Vercel
 
