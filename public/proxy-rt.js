@@ -117,18 +117,92 @@
     };
   }
 
-  // Cookies belong to the site's own path here, as in rewriteSetCookie (lib/proxy.js). With the
-  // domain or path the site asks for, they would be refused or be sent to every other site.
+  // Cookies belong to the site's own path here, as in rewriteSetCookie (lib/proxy.js), and are
+  // stored under a name prefix only Live reads (COOKIE_PREFIX there): cookies of other programs on
+  // this host stay hidden, and scripts here see the site's own names.
+  const COOKIE_PREFIX = 'lens_live_';
+  const cookieScope = `${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`;
   const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
   Object.defineProperty(Document.prototype, 'cookie', {
     ...cookie,
-    get() { return cookie.get.call(this).replace(/(^|;\s*)lens-(Host)-/gi, '$1__$2-'); },
+    get() {
+      return cookie.get.call(this).split(';')
+        .map((p) => p.trim())
+        .filter((p) => p.startsWith(COOKIE_PREFIX))
+        .map((p) => p.slice(COOKIE_PREFIX.length))
+        .join('; ');
+    },
     set(value) {
       const [pair, ...attrs] = String(value).split(';');
       const kept = attrs.filter((a) => !/^\s*(domain|path|partitioned)\b/i.test(a));
-      cookie.set.call(this, [pair.replace(/^\s*__(Host)-/i, 'lens-$1-'), ...kept, ` Path=${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`].join(';'));
+      cookie.set.call(this, [`${COOKIE_PREFIX}${pair.trim()}`, ...kept, ` Path=${cookieScope}`].join('; '));
     },
   });
+
+  // The Cookie Store API shows the same cookies: strip the prefix, and never show other programs'.
+  if (window.cookieStore) {
+    const store = window.cookieStore;
+    const proto = Object.getPrototypeOf(store);
+    const { get, getAll, set } = proto;
+    const ours = (c) => c.name.startsWith(COOKIE_PREFIX);
+    const shown = (c) => ({ ...c, name: c.name.slice(COOKIE_PREFIX.length) });
+    proto.get = function (name) {
+      return get.call(this, COOKIE_PREFIX + name).then((c) => (c && ours(c) ? shown(c) : undefined));
+    };
+    proto.getAll = function (options) {
+      const asked = options?.name == null ? options : { ...options, name: COOKIE_PREFIX + options.name };
+      return getAll.call(this, asked).then((list) => list.filter(ours).map(shown));
+    };
+    proto.set = function (options) {
+      const { name, domain, partitioned, ...rest } = options ?? {};
+      return set.call(this, { ...rest, name: COOKIE_PREFIX + name, path: cookieScope });
+    };
+    proto.delete = function (options) {
+      // A site's cookie lives on the proxy's path, which delete() can't name: expire it here instead.
+      document.cookie = `${options?.name}=; Max-Age=0`;
+      return Promise.resolve();
+    };
+    const addListener = proto.addEventListener;
+    const removeListener = proto.removeEventListener;
+    const listeners = new WeakMap();
+    const wrapper = (store, listener) => {
+      let byStore = listeners.get(listener);
+      if (!byStore) listeners.set(listener, byStore = new WeakMap());
+      let w = byStore.get(store);
+      if (!w) {
+        w = (event) => {
+          const changed = event.changed.filter(ours).map(shown);
+          const deleted = event.deleted.filter(ours).map(shown);
+          if (!changed.length && !deleted.length) return;
+          const e = Object.create(event, { changed: { value: changed }, deleted: { value: deleted } });
+          if (typeof listener === 'function') listener.call(store, e);
+          else listener.handleEvent?.(e);
+        };
+        byStore.set(store, w);
+      }
+      return w;
+    };
+    proto.addEventListener = function (type, listener, options) {
+      return addListener.call(this, type, type === 'change' && listener ? wrapper(this, listener) : listener, options);
+    };
+    proto.removeEventListener = function (type, listener, options) {
+      const w = type === 'change' && listener ? listeners.get(listener)?.get(this) : null;
+      return removeListener.call(this, type, w ?? listener, options);
+    };
+    const onchange = new WeakMap();
+    Object.defineProperty(proto, 'onchange', {
+      configurable: true,
+      get() { return onchange.get(this) ?? null; },
+      set(listener) {
+        const old = onchange.get(this);
+        if (old) this.removeEventListener('change', old);
+        if (typeof listener === 'function') {
+          onchange.set(this, listener);
+          this.addEventListener('change', listener);
+        } else onchange.delete(this);
+      },
+    });
+  }
 
   // A script that insists on its own spelling of an address (if (el.src !== url) el.src = url, run on
   // every change) never sees it here: let it win a few times, then stop changing the element.

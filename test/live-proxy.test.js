@@ -54,18 +54,18 @@ test('a live page\'s requests arrive as the site expects them', async () => {
   const r = await fetch(url(`/p/http/127.0.0.1:${port}/api`), {
     method: 'POST',
     body: 'a=1',
-    headers: { authorization: 'Bearer t', 'x-csrf-token': 'c', cookie: 'a=1; lens-Host-s=1', 'cf-connecting-ip': '192.0.2.1', origin: url(''), referer: url('/p/https/www.site.test/page') },
+    headers: { authorization: 'Bearer t', 'x-csrf-token': 'c', cookie: 'a=1; lens_live_b=2; lens_live___Host-s=1; lens-Host-old=3', 'cf-connecting-ip': '192.0.2.1', origin: url(''), referer: url('/p/https/www.site.test/page') },
   });
   const { headers, body } = await r.json();
   assert.equal(body, 'a=1');
   assert.equal(headers['content-length'], '3');
   assert.equal(headers.authorization, 'Bearer t');
   assert.equal(headers['x-csrf-token'], 'c');
-  assert.equal(headers.cookie, 'a=1; __Host-s=1');
+  assert.equal(headers.cookie, 'b=2; __Host-s=1');
   assert.equal(headers.origin, 'https://www.site.test');
   assert.equal(headers.referer, 'https://www.site.test/page');
   assert.equal(headers['cf-connecting-ip'], undefined);
-  assert.deepEqual(r.headers.getSetCookie(), [`lens-Host-s=1; Secure; Path=/p/http/127.0.0.1:${port}/`]);
+  assert.deepEqual(r.headers.getSetCookie(), [`lens_live___Host-s=1; Secure; Path=/p/http/127.0.0.1:${port}/`]);
 });
 
 test('JSON sent as text/html stays as it is', async () => {
