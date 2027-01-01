@@ -55,7 +55,7 @@ after(() => {
   site.closeAllConnections();
   site.close();
 });
-const url = (path) => `http://localhost:${app.port}${path}`;
+const url = (path) => `http://localhost:${app.live}${path}`;
 
 test('a live page\'s requests arrive as the site expects them', async () => {
   const r = await fetch(url(`/p/http/127.0.0.1:${port}/api`), {
