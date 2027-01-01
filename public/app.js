@@ -458,6 +458,7 @@ let captureAbort = null;
 function abortCapture() {
   captureAbort?.abort();
   captureAbort = null;
+  capturing = false;
 }
 
 async function fetchManifest(url, picked, { raw = false, actions = [] } = {}) {
@@ -1040,7 +1041,17 @@ function cancel() {
   setStatus('', false);
 }
 
-window.addEventListener('pagehide', abortCapture);
+let captureOnLeave = false;
+window.addEventListener('pagehide', () => {
+  captureOnLeave = !!captureAbort;
+  abortCapture();
+});
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted && captureOnLeave) {
+    captureOnLeave = false;
+    cancel();
+  }
+});
 
 // ---------- inputs ----------
 form.addEventListener('submit', (e) => {

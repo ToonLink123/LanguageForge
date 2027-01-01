@@ -17,14 +17,11 @@ async function readJson(req) {
 }
 
 export default async function handler(req, res) {
-  // The visitor may disconnect before the capture ends: Vercel's cancellation signal
-  // (when enabled in vercel.json) or the response closing stops the capture instead
-  // of letting it run to the time limit.
+  // The visitor may disconnect before the capture ends: Vercel's cancellation
+  // terminates the function (supportsCancellation in vercel.json), and where the
+  // response close is reported too, stop the capture without waiting for that.
   const ac = new AbortController();
-  const abort = () => { if (!ac.signal.aborted) ac.abort(); };
-  if (req.signal?.aborted) abort();
-  else req.signal?.addEventListener?.('abort', abort, { once: true });
-  const gone = () => { if (!res.writableEnded) abort(); };
+  const gone = () => { if (!res.writableEnded) ac.abort(); };
   res.on('close', gone);
   let status = 200;
   let body;
@@ -35,7 +32,6 @@ export default async function handler(req, res) {
     ({ status, body } = errorResponse(e));
   } finally {
     res.off('close', gone);
-    req.signal?.removeEventListener?.('abort', abort);
   }
   if (res.destroyed) return;
   res.writeHead(status, { ...BASE_HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
