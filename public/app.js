@@ -607,7 +607,7 @@ function renderStatus(s) {
   if (s.live) {
     const text = s.live.text.counts;
     const translating = text.done < text.total;
-    setStatus(s.working ? 'Reading images…' : translating ? 'Translating…' : s.blocks ? `${s.blocks} translated` : '',
+    setStatus(s.working ? 'Reading images…' : translating ? 'Translating…' : `${s.blocks ? `${s.blocks} translated` : ''}${s.notes}`,
       (s.working || translating) && (done + text.done) / (total + text.total));
     return;
   }
@@ -758,6 +758,7 @@ async function startLiveSession() {
   if (session?.live) for (const entry of session.live.entries.values()) entry.layer.remove(); // language changed
   const s = newSession();
   s.live = { entries: new Map() };
+  if ('lensStill' in doc.documentElement.dataset) s.notes = ' · The page kept reloading: its scripts are off.'; // see proxy-rt.js
   const tgt = tgtSel.value;
   const picked = srcSel.value;
   const src = picked === 'auto' ? fromLangTag(doc.documentElement.lang) : picked;

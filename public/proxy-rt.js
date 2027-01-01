@@ -12,6 +12,26 @@
   })();
   window.__lensProxy = { real: real.href };
 
+  // A page that checks its own address can find /p/… wrong for ever and reload without end.
+  // After a few loads in a row its scripts stay off: a policy added here covers what follows.
+  const RELOADS = 8, WITHIN = 10_000; // loads, ms
+  if (parent === top) {
+    try {
+      const key = 'lens-loads';
+      const page = location.pathname + location.search;
+      const loads = (JSON.parse(sessionStorage.getItem(key)) ?? []).filter(([, t]) => Date.now() - t < WITHIN);
+      loads.push([page, Date.now()]);
+      sessionStorage.setItem(key, JSON.stringify(loads));
+      if (loads.filter(([p]) => p === page).length > RELOADS) {
+        const policy = document.createElement('meta');
+        policy.httpEquiv = 'Content-Security-Policy';
+        policy.content = "script-src 'none'";
+        document.head.append(policy);
+        document.documentElement.dataset.lensStill = '';
+      }
+    } catch {}
+  }
+
   const SKIP = /^(#|javascript:|mailto:|tel:|data:|blob:|about:|sms:)/i;
   const toProxy = (value) => {
     if (value == null) return value;
@@ -71,21 +91,52 @@
     };
   }
 
+  // Cookies belong to the site's own path here, as in rewriteSetCookie (lib/proxy.js). With the
+  // domain or path the site asks for, they would be refused or be sent to every other site.
+  const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
+  Object.defineProperty(Document.prototype, 'cookie', {
+    ...cookie,
+    set(value) {
+      const [pair, ...attrs] = String(value).split(';');
+      const kept = attrs.filter((a) => !/^\s*(domain|path|partitioned)\b/i.test(a));
+      cookie.set.call(this, [pair, ...kept, ` Path=${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`].join(';'));
+    },
+  });
+
+  // A script that insists on its own spelling of an address (if (el.src !== url) el.src = url, run on
+  // every change) never sees it here: let it win a few times, then stop changing the element.
+  const insists = new WeakMap(); // element -> { value, n, t }
+  const looping = (el, value) => {
+    const last = insists.get(el);
+    const now = performance.now();
+    if (last?.value !== value || now - last.t > 1000) return void insists.set(el, { value, n: 1, t: now });
+    last.t = now;
+    return ++last.n > 50;
+  };
+
   // Element properties and attributes that load something.
   const ATTRS = new Set(['src', 'href', 'action', 'poster', 'formaction', 'data-src', 'data-lazy-src', 'data-original']);
   const SRCSET = new Set(['srcset', 'data-srcset', 'imagesrcset']);
   const origSet = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
     const n = String(name).toLowerCase();
+    const given = value;
     if (ATTRS.has(n) && !(this instanceof HTMLAnchorElement && n === 'href' && String(value).startsWith('#'))) value = toProxy(value);
     else if (SRCSET.has(n)) value = toProxySrcset(value);
     else if (n === 'target' && this instanceof HTMLAnchorElement && /^_(blank|top|parent)$/i.test(value)) value = '_self';
+    if (value !== given && looping(this, value)) return;
     return origSet.call(this, name, value);
   };
   const patch = (Cls, prop, fix = toProxy) => {
     const d = Cls && Object.getOwnPropertyDescriptor(Cls.prototype, prop);
     if (!d?.set) return;
-    Object.defineProperty(Cls.prototype, prop, { ...d, set(v) { d.set.call(this, fix(v)); } });
+    Object.defineProperty(Cls.prototype, prop, {
+      ...d,
+      set(v) {
+        const value = fix(v);
+        if (value === v || !looping(this, value)) d.set.call(this, value);
+      },
+    });
   };
   patch(window.HTMLImageElement, 'src');
   patch(window.HTMLImageElement, 'srcset', toProxySrcset);
