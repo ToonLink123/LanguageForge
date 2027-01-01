@@ -17,6 +17,9 @@ import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, 
 import { PREFIX, leakRedirect, proxyRequest, proxyUpgrade } from './lib/proxy.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
+// Served for any service worker script request (see the request handler).
+const WORKER_CLEANUP = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.registration.unregister()));`;
 const PORT = Number(process.env.PORT) || 5050;
 const HOST = process.env.HOST || '127.0.0.1';
 
@@ -71,9 +74,17 @@ const server = http.createServer(async (req, res) => {
   try { u = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
   try {
     // A page shown in Live shares this origin with the app, and a worker registered from it
-    // could answer for the whole app. No page on this origin may register one: the app has
-    // none of its own, and the browser marks the script fetch with this header.
-    if (req.headers['service-worker'] === 'script') throw new HttpError(403, 'Service workers are not allowed on this origin');
+    // could answer for the whole app. The app has none of its own: every worker script
+    // request gets one that unregisters itself. Answering 403 would leave a hostile worker
+    // registered from an earlier version in place, because a failed update check keeps it.
+    if (req.headers['service-worker'] === 'script') {
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'service-worker-allowed': '/',
+      });
+      return void res.end(WORKER_CLEANUP);
+    }
     // Asked for by a live page, which means its own site's "/" or "/api/…", not ours.
     const to = leakRedirect(req, u);
     if (to) { res.writeHead(307, { location: to }); return void res.end(); }
