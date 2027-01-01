@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test",
+    "test": "node --test --test-concurrency=1",
     "vercel-fonts": "node scripts/fetch-fonts.mjs --force"
   },
   "engines": {
