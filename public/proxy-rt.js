@@ -113,6 +113,9 @@
   // through a slow redirect: after a few such moves that nobody asked for, the page stays until the
   // visitor does something in it. One move fewer than above, where its scripts would be turned off.
   const MOVES = RELOADS - 1;
+  // A page that changes by itself less often than this is changing on a timer (a slideshow, a clock),
+  // not looping: the count starts again. Faster bursts are capped at MOVES.
+  const SLOW = 1_500; // ms
   // The counts outlive the pages they are about: on the frame that shows them, or in sessionStorage
   // for a live page opened in a tab of its own, where there is no frame.
   const store = window.frameElement
@@ -132,25 +135,26 @@
     const to = new URL(e.destination.url);
     if (self && to.href === self) { self = ''; return; }
     const asked = e.userInitiated || navigator.userActivation?.isActive;
-    if (asked || (moves < MOVES && performance.now() - started > WITHIN)) moves = 0;
-    if (asked || (rels < MOVES && performance.now() - started > WITHIN)) rels = 0;
-    // The next page carries on counting.
-    store.set('lensMoves', Math.max(store.get('lensMoves'), moves));
-    store.set('lensRels', Math.max(store.get('lensRels'), rels));
+    const elapsed = performance.now() - started;
+    if (asked || (moves < MOVES && elapsed > SLOW)) moves = 0;
+    if (asked || (rels < MOVES && elapsed > SLOW)) rels = 0;
+    // The next page carries on counting; a page the visitor moved on from starts again.
+    store.set('lensMoves', asked ? 0 : moves);
+    store.set('lensRels', asked ? 0 : rels);
     if (!e.cancelable || e.formData || e.downloadRequest != null || !/^https?:$/.test(to.protocol)) return;
     const here = location.pathname + location.search + location.hash;
     if (to.origin === location.origin) {
       if (isProxied(to.pathname)) { // a live page's own address: the browser's move, if it is not a reload
         if (to.pathname + to.search + to.hash === here || asked || e.navigationType === 'traverse') return;
-        if (rels >= MOVES) return void e.preventDefault();
+        if (rels >= MOVES) { store.set('lensRels', 0); return void e.preventDefault(); }
         store.set('lensRels', rels + 1);
         return;
       }
       // A relative address that reaches our origin is the site's path: send it to the site's page,
       // not to whatever page of the app has that path.
       e.preventDefault();
-      const site = toProxy(new URL(to.pathname + to.search, real).href) + to.hash;
-      if (rels >= MOVES || site === here) return;
+      const site = toProxy(real.origin + to.pathname + to.search) + to.hash;
+      if (rels >= MOVES) { store.set('lensRels', 0); return; }
       store.set('lensRels', asked ? 0 : rels + 1);
       self = new URL(site, location.href).href;
       location[e.navigationType === 'replace' ? 'replace' : 'assign'](site);
@@ -159,7 +163,10 @@
     e.preventDefault();
     // A site that builds its address from location.pathname names one of our proxied paths.
     const target = isProxied(to.pathname) ? to.pathname + to.search + to.hash : toProxy(to.href);
-    if (moves >= MOVES || target === here) return;
+    if (moves >= MOVES || target === here) {
+      if (moves >= MOVES) store.set('lensMoves', 0);
+      return;
+    }
     store.set('lensMoves', moves + 1);
     self = new URL(target, location.href).href;
     location[e.navigationType === 'replace' ? 'replace' : 'assign'](target);

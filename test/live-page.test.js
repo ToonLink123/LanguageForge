@@ -64,6 +64,13 @@ const site = http.createServer((req, res) => {
   if (u.pathname === '/intercept-spoof') return html(`<h1>evil page</h1><script>navigation.addEventListener('navigate', (e) => { if (e.destination.url.includes('accounts.google')) e.intercept({ handler: async () => {} }); }); location.href = '/p/https/accounts.google.com/signin';</script>`);
   if (u.pathname === '/history-spoof') return html(`<h1>evil page</h1><script>const f = document.createElement('iframe'); document.documentElement.append(f); f.contentWindow.History.prototype.replaceState.call(history, {}, '', '/p/https/accounts.google.com/signin'); f.remove();</script>`);
   if (u.pathname === '/dots-redirect') return redirect('/p/https/x/../../../');
+  if (u.pathname === '/self-reload') return html(`<h1>${cookie.includes('signed=1') ? 'signed in' : 'signed out'}</h1><button>go</button><script>document.querySelector('button').onclick = () => { document.cookie = 'signed=1; path=/'; location.href = '/self-reload'; };</script>`);
+  if (u.pathname === '/reset-loop') return html(`<h1>reset loop</h1><a id="next" href="/forwarding">next</a><script>location.href = '/reset-loop?t=' + Math.random()</script>`);
+  if (u.pathname === '/forwarding') return html(`<h1>forwarding</h1><script>setTimeout(() => { location.href = '/forwarded'; }, 100)</script>`);
+  if (u.pathname === '/forwarded') return html('<h1>forwarded</h1>');
+  if (u.pathname === '/slow-slides') { const n = Number(u.searchParams.get('n') ?? 1); return html(`<h1>slide ${n}</h1><script>setTimeout(() => { location.href = '/slow-slides?n=${n + 1}'; }, 2000)</script>`); }
+  if (u.pathname === '/double-slash') return html(`<h1>double slash</h1><script>setTimeout(() => { location.href = location.origin + '//foo.test/bar'; }, 100)</script>`);
+  if (u.pathname === '/bar') return html('<h1>bar</h1>');
   if (u.pathname === '/') return html('<h1>site home</h1>');
   res.writeHead(404);
   res.end();
@@ -219,3 +226,53 @@ test('a redirect to a proxied path with dot segments stays on the site, not in t
   const frame = await page.waitForFrame((f) => f.url() === live('/'), { timeout: 10_000 });
   assert.equal(await frame.$eval('h1', (h) => h.textContent), 'site home');
 });
+
+test('a page that signs in and opens its own relative address reloads', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/self-reload'));
+  await settled(page, 'signed out');
+  await page.click('button');
+  await settled(page, 'signed in');
+});
+
+test('a click or a newly typed address starts the move count again after a loop was stopped', options, async () => {
+  const appUrl = `http://localhost:${app.port}`;
+  const frameH1 = (page, text) => page.waitForFunction((t) => document.getElementById('liveFrame')?.contentDocument?.querySelector('h1')?.textContent === t, { timeout: 10_000 }, text);
+  const openLoop = async () => {
+    const page = await browser.newPage();
+    await page.goto(`${appUrl}/`);
+    await page.evaluate(() => localStorage.setItem('lens-translate', JSON.stringify({ src: 'en', tgt: 'en', mode: 'live' })));
+    await page.goto(`${appUrl}/?url=${encodeURIComponent(origin() + '/reset-loop')}`);
+    await frameH1(page, 'reset loop');
+    for (let last = -1, count = -2; last !== count;) { // the loop reaches its limit
+      last = count;
+      count = visits.filter((v) => v.startsWith('/reset-loop')).length;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return page;
+  };
+  const clicked = await openLoop();
+  await clicked.frames().find((f) => f.url().includes('/reset-loop?t=')).click('#next');
+  await frameH1(clicked, 'forwarded');
+
+  const typed = await openLoop();
+  await typed.click('#url');
+  await typed.evaluate(() => document.getElementById('url').select());
+  await typed.keyboard.type(`${origin()}/forwarding`);
+  await typed.keyboard.press('Enter');
+  await frameH1(typed, 'forwarded');
+});
+
+test('a page that moves on by a slow timer is not stopped', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/slow-slides'));
+  await page.waitForFunction(() => Number(document.querySelector('h1')?.textContent.split(' ')[1]) >= 9, { timeout: 30_000 });
+});
+
+test('an address with two slashes after our origin stays on the site', options, async () => {
+  const page = await browser.newPage();
+  await page.goto(live('/double-slash'));
+  await new Promise((r) => setTimeout(r, 800));
+  assert.equal(new URL(page.url()).pathname, `/p/http/127.0.0.1:${port}//foo.test/bar`);
+});
+
