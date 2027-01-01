@@ -14,7 +14,7 @@ const CROSS_ORIGIN_FILES = new Set([
   '/paddle-worker.js', '/bubble-worker.js', '/translate-worker.js',
 ]);
 import { BASE_HEADERS, HttpError, captureManifest, closeBrowser, errorResponse, findBrowser, proxyImage } from './lib/core.js';
-import { PREFIX, leakRedirect, proxyRequest } from './lib/proxy.js';
+import { PREFIX, leakRedirect, proxyRequest, proxyUpgrade } from './lib/proxy.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
 const PORT = Number(process.env.PORT) || 5050;
@@ -99,6 +99,14 @@ const server = http.createServer(async (req, res) => {
     const { status, body } = errorResponse(e);
     sendJson(res, status, body);
   }
+});
+
+// Live mode: WebSockets that proxied pages open (public/proxy-rt.js sends them here).
+server.on('upgrade', (req, socket, head) => {
+  let u = null;
+  try { u = new URL(req.url, 'http://localhost'); } catch {}
+  if (!u?.pathname.startsWith(PREFIX)) return void socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+  proxyUpgrade(req, socket, head, u).catch((e) => { console.error(e); socket.destroy(); });
 });
 
 server.listen(PORT, HOST, () => {

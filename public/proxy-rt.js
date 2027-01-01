@@ -46,6 +46,19 @@
     const origBeacon = navigator.sendBeacon.bind(navigator);
     navigator.sendBeacon = (url, data) => origBeacon(toProxy(url), data);
   }
+  // WebSockets go through the server too: a direct one would carry our origin and none of the
+  // site's cookies, and would reach addresses the server refuses to open (private networks).
+  const toSocket = (url) => {
+    let u;
+    try { u = new URL(String(url), real); } catch { return url; } // the constructor reports it
+    if (!/^(ws|http)s?:$/.test(u.protocol)) return url;
+    if (u.host === location.host && !u.pathname.startsWith(PREFIX)) u = new URL(u.pathname + u.search, real); // built from location.host
+    const path = u.host === location.host ? u.pathname : `${PREFIX}${/^(wss|https):$/.test(u.protocol) ? 'https' : 'http'}/${u.host}${u.pathname}`;
+    return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}${u.search}${u.search ? '&' : '?'}__lens_origin=${encodeURIComponent(real.origin)}`;
+  };
+  window.WebSocket = new Proxy(window.WebSocket, {
+    construct: (Socket, [url, ...rest], target) => Reflect.construct(Socket, [toSocket(url), ...rest], target),
+  });
   // New windows open inside the live view instead.
   window.open = function (url) {
     if (url) location.assign(toProxy(url));

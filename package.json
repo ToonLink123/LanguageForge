@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test",
     "vercel-fonts": "node scripts/fetch-fonts.mjs --force"
   },
   "engines": {

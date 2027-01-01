@@ -33,6 +33,7 @@ Only what is near the screen is read and translated. Changing a language doesn't
 - Vercel's fair-use guidelines ban proxies, so the deployed site has no Live mode.
 - Single-page apps that route by the address bar may not load: use another mode.
 - Bot checks can't be passed through the proxy: use the bookmark.
+- WebSockets a page opens go through the server as well. Those opened inside a web worker connect directly.
 - Ads and trackers are answered with an empty response. `LIVE_BLOCK=0` turns that off.
 - Live pages run on the app's origin: only open sites you trust.
 
@@ -75,7 +76,7 @@ Import the repo, or run `npx vercel deploy`. No settings needed.
 | `MAX_CONCURRENT` | `2`, Vercel `1` | Parallel captures |
 | `MAX_RESPONSE_BYTES` | 80 MB, Vercel 3 MB | Image bytes per capture before a page is cut |
 | `CAPTURE_BUDGET_MS` | `150000`, Vercel `48000` | Time limit per capture |
-| `ALLOW_PRIVATE` | off | `1` allows localhost and LAN addresses (blocked to prevent SSRF) |
+| `ALLOW_PRIVATE` | off | `1` allows localhost and LAN addresses (blocked to prevent SSRF, WebSockets included; checked on the address actually connected to) |
 | `IMG_FALLBACK` | on | `0` limits `/api/img` to MangaDex |
 | `LIVE_BLOCK` | on | `0` lets ads and trackers through in Live mode |
 | `KEEP_OVERLAYS` | off | `1` keeps cookie banners and pop-ups |
