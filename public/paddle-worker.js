@@ -85,8 +85,10 @@ async function load(detRepo, recRepo, id) {
     const [model, yml] = await Promise.all([file(repo, 'inference.onnx'), file(repo, 'inference.yml')]);
     return [model, new TextDecoder().decode(yml)];
   };
+  // A replaced model's memory is only given back when it is released.
   if (det?.repo !== detRepo) {
     const [model, yml] = await files(detRepo);
+    const old = det;
     det = {
       repo: detRepo,
       ...await start(model),
@@ -94,9 +96,11 @@ async function load(detRepo, recRepo, id) {
       boxThresh: yamlNumber(yml, 'box_thresh', 0.6),
       unclip: yamlNumber(yml, 'unclip_ratio', 1.5),
     };
+    await old?.session.release();
   }
   if (rec?.repo !== recRepo) {
     const [model, yml] = await files(recRepo);
+    const old = rec;
     rec = {
       repo: recRepo,
       ...await start(model),
@@ -104,6 +108,7 @@ async function load(detRepo, recRepo, id) {
       // PaddleOCR's Arabic model reads right-to-left text in visual order.
       reverse: /arabic/i.test(recRepo),
     };
+    await old?.session.release();
   }
 }
 

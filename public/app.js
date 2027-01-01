@@ -338,11 +338,12 @@ function updateInteractUi() {
 
 interactBtn.addEventListener('click', () => {
   if (interacting) return;
+  const livePage = live && liveOpen && urlIn.value.trim();
   interacting = true;
   if (live) { live = false; closeLive(); updateLiveUi(); }
   saveMode();
   updateInteractUi();
-  const m = view?.manifest;
+  const m = livePage ? null : view?.manifest; // what was captured before Live is not the page on screen
   if (m?.kind === 'screenshot' || m?.kind === 'pages') {
     // Re-render with pop-ups kept (they are removed for reading) so they can be clicked.
     if (!browse.url) Object.assign(browse, { url: m.url, actions: [], history: [], ...(m.width ? { width: m.width, mobile: m.mobile ? '1' : '0' } : captureParamsFor()) });
@@ -414,13 +415,14 @@ function doActions(steps) {
 /** Bookkeeping after each capture: where we are now, and the site's cookies. */
 function afterCapture(input, manifest) {
   if (manifest.kind !== 'screenshot') return;
-  saveCookies(manifest.url, manifest.cookies);
+  saveCookies(manifest.url, manifest.cookies, input.url);
   if (input.prev && manifest.url !== input.prev.url) {
     // The click navigated: the new page is the starting point; Back returns here.
     browse.history.push(input.prev);
     Object.assign(browse, { url: manifest.url, actions: [] });
   } else if (input.actions?.length) {
-    browse.actions = input.actions; // same page, new state (menu, form, flipped page)
+    // Same page, new state (menu, form, flipped page). `on`: see runActions in lib/core.js.
+    browse.actions = input.actions.map((a, i) => (manifest.hits?.[i] ? { ...a, on: manifest.hits[i] } : a));
   } else {
     Object.assign(browse, { url: manifest.url, actions: [] });
   }
@@ -483,7 +485,7 @@ function newSession() {
   const s = {
     id, ready: false, working: false, tiles: [], queue: new Set(), blocks: 0, notes: '',
     stale: () => id !== runId,
-    dispose() { this.io.disconnect(); this.queue.clear(); this.live?.text?.stop(); },
+    dispose() { this.io.disconnect(); this.queue.clear(); this.live?.text?.stop(); actionBtn.hidden = true; },
     update: () => {
       if (s.statusQueued) return;
       s.statusQueued = true;

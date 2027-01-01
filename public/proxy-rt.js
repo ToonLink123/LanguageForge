@@ -5,11 +5,15 @@
 (() => {
   if (window.__lensProxy) return;
   const PREFIX = '/p/';
+  const PROXIED = /^\/p\/https?\/[^/]/; // and not a path of the site's own, like /p/some-post
   const me = document.currentScript;
-  const real = (() => {
+  const realPage = () => {
     const m = location.pathname.match(/^\/p\/(https?)\/([^/]+)(\/.*)?$/);
     return m ? new URL(`${m[1]}://${m[2]}${m[3] ?? '/'}${location.search}${location.hash}`) : new URL(me?.dataset.real ?? location.href);
-  })();
+  };
+  const real = realPage();
+  // What relative addresses start from: the page's <base>, else the page, which pushState can move.
+  const base = () => me?.dataset.base ?? realPage();
   window.__lensProxy = { real: real.href };
 
   // A page that checks its own address can find /p/… wrong for ever and reload without end.
@@ -36,10 +40,10 @@
   const toProxy = (value) => {
     if (value == null) return value;
     const s = String(value).trim();
-    if (!s || SKIP.test(s) || s.startsWith(PREFIX) || s.startsWith(`${location.origin}${PREFIX}`)) return value;
+    if (!s || SKIP.test(s) || PROXIED.test(s)) return value;
     try {
       // Relative addresses resolve against the real page, not against /p/…
-      const u = new URL(s, real);
+      const u = new URL(s, base());
       if (u.origin === location.origin) return value;
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return value;
       return `${PREFIX}${u.protocol.slice(0, -1)}/${u.host}${u.pathname}${u.search}${u.hash}`;
@@ -47,10 +51,8 @@
       return value;
     }
   };
-  const toProxySrcset = (v) => String(v).split(',').map((p) => {
-    const [u, ...rest] = p.trim().split(/\s+/);
-    return u ? [toProxy(u), ...rest].join(' ') : p;
-  }).join(', ');
+  // As in lib/proxy.js: an address may contain commas.
+  const toProxySrcset = (v) => String(v).replace(/([^\s,]\S*[^\s,]|[^\s,])(\s[^,]*)?(,|$)/g, (m, url, size = '', end) => toProxy(url) + size + end);
 
   // fetch / XHR / beacons
   const origFetch = window.fetch;
@@ -66,13 +68,20 @@
     const origBeacon = navigator.sendBeacon.bind(navigator);
     navigator.sendBeacon = (url, data) => origBeacon(toProxy(url), data);
   }
+  // These refuse, or can't read, another origin than the page's.
+  for (const name of ['EventSource', 'Worker', 'SharedWorker']) {
+    if (!window[name]) continue;
+    window[name] = new Proxy(window[name], {
+      construct: (Cls, [url, ...rest], target) => Reflect.construct(Cls, [toProxy(url), ...rest], target),
+    });
+  }
   // WebSockets go through the server too: a direct one would carry our origin and none of the
   // site's cookies, and would reach addresses the server refuses to open (private networks).
   const toSocket = (url) => {
     let u;
-    try { u = new URL(String(url), real); } catch { return url; } // the constructor reports it
+    try { u = new URL(String(url), base()); } catch { return url; } // the constructor reports it
     if (!/^(ws|http)s?:$/.test(u.protocol)) return url;
-    if (u.host === location.host && !u.pathname.startsWith(PREFIX)) u = new URL(u.pathname + u.search, real); // built from location.host
+    if (u.host === location.host && !PROXIED.test(u.pathname)) u = new URL(u.pathname + u.search, real); // built from location.host
     const path = u.host === location.host ? u.pathname : `${PREFIX}${/^(wss|https):$/.test(u.protocol) ? 'https' : 'http'}/${u.host}${u.pathname}`;
     return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${path}${u.search}${u.search ? '&' : '?'}__lens_origin=${encodeURIComponent(real.origin)}`;
   };
@@ -96,10 +105,11 @@
   const cookie = Object.getOwnPropertyDescriptor(Document.prototype, 'cookie');
   Object.defineProperty(Document.prototype, 'cookie', {
     ...cookie,
+    get() { return cookie.get.call(this).replace(/(^|;\s*)lens-Host-/g, '$1__Host-'); },
     set(value) {
       const [pair, ...attrs] = String(value).split(';');
       const kept = attrs.filter((a) => !/^\s*(domain|path|partitioned)\b/i.test(a));
-      cookie.set.call(this, [pair, ...kept, ` Path=${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`].join(';'));
+      cookie.set.call(this, [pair.replace(/^\s*__Host-/i, 'lens-Host-'), ...kept, ` Path=${PREFIX}${real.protocol.slice(0, -1)}/${real.host}/`].join(';'));
     },
   });
 
