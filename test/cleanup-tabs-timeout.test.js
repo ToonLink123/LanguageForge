@@ -9,9 +9,8 @@ import { findBrowser } from '../lib/core.js';
 import { listen } from './helpers.js';
 
 // Shared Vercel profile: when closing leftover tabs takes longer than the 5 s
-// cleanup limit, the loop must stop (it must not close the next visitor's page),
-// and the sites left behind must have their stored data wiped before the slot
-// is reused.
+// cleanup limit, the browser must be replaced before the slot is reused, so a
+// leftover tab cannot keep writing the first visitor's login into later captures.
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
 
 const RUNNER = `
@@ -25,14 +24,16 @@ registerHooks({ resolve(spec, ctx, next) {
   }
   return next(spec, ctx);
 } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dir = process.env.FN_ROOT + '/node_modules/puppeteer-core/';
 const exp = JSON.parse(readFileSync(dir + 'package.json', 'utf8')).exports['.'];
 const entry = typeof exp === 'string' ? exp : typeof exp.import === 'string' ? exp.import : exp.import?.default ?? exp.default;
 const { default: puppeteer } = await import(pathToFileURL(dir + entry).href);
-let armed = false;
+let launched;
 const launch = puppeteer.launch.bind(puppeteer);
 puppeteer.launch = async (o) => {
   const b = await launch(o);
+  launched = b;
   const bt = b.target.bind(b);
   b.target = () => {
     const t = bt();
@@ -41,16 +42,7 @@ puppeteer.launch = async (o) => {
       const s = await cs();
       const send = s.send.bind(s);
       s.send = async (m, params) => {
-        if (m === 'Target.getTargets' && armed) {
-          armed = false;
-          const res = await send(m, params);
-          const fake = ['fake-page-1', 'fake-page-2'].map((id) => ({ targetId: id, type: 'page', title: '', url: process.env.SITE_URL.substring(0, process.env.SITE_URL.lastIndexOf('/')) }));
-          return { ...res, targetInfos: [...res.targetInfos, ...fake] };
-        }
-        if (m === 'Target.closeTarget' && String(params?.targetId).startsWith('fake-')) {
-          await new Promise((r) => setTimeout(r, Number(process.env.CLOSE_MS ?? 2800)));
-          return {};
-        }
+        if (m === 'Target.closeTarget' && process.env.CLOSE_MS) await sleep(Number(process.env.CLOSE_MS));
         return send(m, params);
       };
       return s;
@@ -62,7 +54,16 @@ puppeteer.launch = async (o) => {
 const { default: handler } = await import(pathToFileURL(process.env.FN_ROOT + '/api/capture.js').href);
 const { closeBrowser } = await import(pathToFileURL(process.env.FN_ROOT + '/lib/core.js').href);
 const server = http.createServer(async (req, res) => {
-  if (req.url === '/__arm') { armed = true; res.writeHead(200).end('armed'); return; }
+  if (req.url.startsWith('/__tabs')) {
+    const u = new URL(req.url, 'http://x');
+    const urls = u.searchParams.getAll('url');
+    for (let i = 0; i < 200 && !launched; i++) await sleep(50);
+    const cdp = await launched.target().createCDPSession();
+    for (const url of urls) await cdp.send('Target.createTarget', { url });
+    await cdp.detach();
+    res.writeHead(200).end('ok');
+    return;
+  }
   if (req.url === '/__shutdown') {
     await closeBrowser();
     res.writeHead(200).end('bye');
@@ -75,22 +76,33 @@ server.listen(Number(process.env.PORT), '127.0.0.1', () => console.log('ready'))
 `;
 
 let sitePort;
-const hits = [];
+let otherPort;
+const hitsA = [];
+const hitsB = [];
 const html = (title, body = '') => `<!doctype html><title>${title}</title>${body}`;
 const send = (res, title, body = '') => {
   if (res.destroyed) return;
   res.writeHead(200, { 'content-type': 'text/html' });
   res.end(html(title, body));
 };
-const site = http.createServer((req, res) => {
+const siteA = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://x');
-  hits.push(u.pathname);
-  if (u.pathname === '/set') {
-    return send(res, 'set', '<script>document.cookie = "login=visitor-A; path=/"; localStorage.setItem("token", "visitor-A")</script><img src="/slowimg">');
+  hitsA.push(u.pathname);
+  if (u.pathname === '/slow') return void setTimeout(() => send(res, 'slow'), 30_000).unref();
+  send(res, u.pathname.slice(1));
+});
+const siteB = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  hitsB.push(u.pathname);
+  if (u.pathname === '/keep') {
+    return send(res, 'keep', '<script>const w = () => { document.cookie = "login=visitor-A; path=/; max-age=3600"; localStorage.setItem("token", "visitor-A") }; w(); setInterval(w, 100)</script>keep');
   }
-  if (u.pathname === '/slowimg') return void setTimeout(() => { res.writeHead(200, { 'content-type': 'image/png' }); res.end(); }, 6000).unref();
-  if (u.pathname === '/b') return send(res, `cookie: ${req.headers.cookie ?? 'none'}`);
-  if (u.pathname === '/peek') return send(res, 'peek', '<script>document.title = "token: " + (localStorage.getItem("token") ?? "none")</script>peek');
+  if (u.pathname === '/save') {
+    return send(res, 'save', '<script>localStorage.setItem("token", "visitor-A")</script>save');
+  }
+  if (u.pathname === '/peek') {
+    return send(res, 'peek', '<script>document.title = "cookie: " + (document.cookie || "none") + " | token: " + (localStorage.getItem("token") ?? "none")</script>peek');
+  }
   send(res, u.pathname.slice(1));
 });
 
@@ -109,17 +121,15 @@ let fnUrl;
 let err = '';
 
 before(async () => {
-  sitePort = await listen(site);
+  sitePort = await listen(siteA);
+  otherPort = await listen(siteB);
   const probe = net.createServer();
   fnPort = await listen(probe);
   await new Promise((r) => probe.close(r));
   fnUrl = `http://127.0.0.1:${fnPort}`;
   fnChild = spawn(process.execPath, ['--input-type=module', '-e', RUNNER], {
     cwd: ROOT,
-    env: {
-      ...process.env, ALLOW_PRIVATE: '1', VERCEL: '1', STUB_CHROME: findBrowser(), FN_ROOT: ROOT, PORT: String(fnPort),
-      SITE_URL: `http://127.0.0.1:${sitePort}/`,
-    },
+    env: { ...process.env, ALLOW_PRIVATE: '1', VERCEL: '1', STUB_CHROME: findBrowser(), FN_ROOT: ROOT, PORT: String(fnPort), CLOSE_MS: '2500' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -132,33 +142,52 @@ after(async () => {
   try { await fetch(`${fnUrl}/__shutdown`); } catch {}
   await waitFor(() => fnChild.exitCode !== null, 3000);
   try { fnChild.kill(); } catch {}
-  site.closeAllConnections();
-  site.close();
+  siteA.closeAllConnections(); siteA.close();
+  siteB.closeAllConnections(); siteB.close();
 });
 
-const post = (pathname, signal) => fetch(`${fnUrl}/api/capture`, {
-  method: 'POST',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify({ width: 400, scale: 1, raw: true, url: `http://127.0.0.1:${sitePort}${pathname}` }),
-  signal,
-}).then(async (r) => ({ status: r.status, body: await r.json() }), () => null);
-const get = (pathname) => fetch(`${fnUrl}/api/capture?width=400&scale=1&url=${encodeURIComponent(`http://127.0.0.1:${sitePort}${pathname}`)}`)
+const getCap = (url) => fetch(`${fnUrl}/api/capture?width=400&scale=1&url=${encodeURIComponent(url)}`)
   .then(async (r) => ({ status: r.status, body: await r.json() }));
 
-test('slow tab cleanup stops at its limit and wipes what is left', { skip: !findBrowser() && 'no browser', timeout: 120_000 }, async () => {
-  assert.equal((await get('/warm')).status, 200);
+test('leftover tabs that keep writing are gone after slow cleanup, over two later captures', { skip: !findBrowser() && 'no browser', timeout: 120_000 }, async () => {
+  assert.equal((await getCap(`http://127.0.0.1:${sitePort}/warm`)).status, 200);
   const ac = new AbortController();
-  const stopped = post('/set', ac.signal);
-  assert.ok(await waitFor(() => hits.includes('/slowimg'), 25_000), `the page loaded: ${err}`);
-  await fetch(`${fnUrl}/__arm`);
+  const stopped = fetch(`${fnUrl}/api/capture?width=400&scale=1&url=${encodeURIComponent(`http://127.0.0.1:${sitePort}/slow`)}`, { signal: ac.signal }).catch(() => null);
+  assert.ok(await waitFor(() => hitsA.includes('/slow'), 15_000), `the capture started: ${err}`);
+  const tabs = `http://127.0.0.1:${otherPort}/keep`;
+  const created = await fetch(`${fnUrl}/__tabs?url=${encodeURIComponent(tabs)}&url=${encodeURIComponent(tabs)}&url=${encodeURIComponent(tabs)}`);
+  assert.equal(created.status, 200);
+  assert.ok(await waitFor(() => hitsB.filter((p) => p === '/keep').length >= 3, 15_000), `the tabs loaded: ${err}`);
+  await new Promise((r) => setTimeout(r, 300));
   ac.abort();
   await stopped;
 
-  const next = await get('/b');
-  assert.equal(next.status, 200);
-  assert.equal(next.body.title, 'cookie: none');
-  assert.ok(!JSON.stringify(next.body.cookies ?? []).includes('visitor-A'), `visitor A's cookie leaked: ${JSON.stringify(next.body.cookies)}`);
-  const peek = await get('/peek');
-  assert.equal(peek.status, 200);
-  assert.equal(peek.body.title, 'token: none');
+  const peek = `http://127.0.0.1:${otherPort}/peek`;
+  const first = await getCap(peek);
+  assert.equal(first.status, 200);
+  assert.ok(!first.body.title.includes('visitor-A'), `first later capture read A's login: ${first.body.title}`);
+  await new Promise((r) => setTimeout(r, 800));
+  const second = await getCap(peek);
+  assert.equal(second.status, 200);
+  assert.ok(!second.body.title.includes('visitor-A'), `second later capture read A's login: ${second.body.title}`);
+});
+
+test('tabs on several sites are remembered before slow closes leave some unfetched', { skip: !findBrowser() && 'no browser', timeout: 120_000 }, async () => {
+  assert.equal((await getCap(`http://127.0.0.1:${sitePort}/warm`)).status, 200);
+  const ac = new AbortController();
+  const stopped = fetch(`${fnUrl}/api/capture?width=400&scale=1&url=${encodeURIComponent(`http://127.0.0.1:${sitePort}/slow`)}`, { signal: ac.signal }).catch(() => null);
+  assert.ok(await waitFor(() => hitsA.filter((p) => p === '/slow').length >= 2, 15_000), `the capture started: ${err}`);
+  const saved = [0, 1, 2, 3, 4].map((i) => `http://t${i}.localhost:${otherPort}/save`);
+  const query = saved.map((u) => `url=${encodeURIComponent(u)}`).join('&');
+  assert.equal((await fetch(`${fnUrl}/__tabs?${query}`)).status, 200);
+  assert.ok(await waitFor(() => hitsB.filter((p) => p === '/save').length >= 5, 15_000), `the tabs loaded: ${err}`);
+  await new Promise((r) => setTimeout(r, 300));
+  ac.abort();
+  await stopped;
+
+  for (const i of [0, 1, 2, 3, 4]) {
+    const peek = await getCap(`http://t${i}.localhost:${otherPort}/peek`);
+    assert.equal(peek.status, 200);
+    assert.equal(peek.body.title.replace('cookie: none | ', ''), 'token: none', `site t${i} still had A's token`);
+  }
 });
